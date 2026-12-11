@@ -50,6 +50,14 @@ changes validation and matching for malformed ranges and advisory records.
   to `debian`, `vscode-extension` to `semver`, `cocoapods` and `otp` to
   `generic`, and `bitnami` to `bitnami`.
 
+### Packaging
+- Rust dependencies refreshed within their declared ranges: `cc` 1.14.0,
+  `serde`/`serde_core`/`serde_derive` 1.0.230, `serde_json` 1.0.157,
+  `anstyle` 1.0.15, `find-msvc-tools` 0.1.18, `memchr` 2.8.4, and
+  `zerocopy`/`zerocopy-derive` 0.8.66.
+- Python tooling floor raised to ruff 0.17.7; maturin 1.16.0, pytest 9.2.0,
+  pytest-benchmark 5.3.1, and pip-audit 2.10.1 remain current.
+
 ### Migration
 - A range is compiled when constructed, so every branch is validated even when
   a wildcard or an earlier OR branch would match the query. Malformed bounds
