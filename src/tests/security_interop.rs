@@ -2,8 +2,9 @@
 //! event timelines, and PURL construction.
 
 use crate::parser::Ecosystem;
-use crate::ranges::RangeSet;
-use crate::security::{OsvEvent, Purl, Vers, osv_ecosystem, osv_range_windows, validate_purl_type};
+use crate::security::{
+    OsvEvent, Purl, Vers, osv_ecosystem, osv_range_contains, validate_purl_type,
+};
 
 // ====================================================================
 // VERS — spec grammar and containment
@@ -134,22 +135,157 @@ fn test_osv_go_orders_as_lenient_semver() {
     // OSV writes Go module versions without the mandatory `v` prefix.
     assert_eq!(osv("Go"), Ecosystem::Semver);
     let affected = [OsvEvent::Introduced("1.2.0".into()), OsvEvent::Fixed("1.2.4".into())];
-    let windows = osv_range_windows(osv("Go"), &affected).unwrap();
-    let windows = RangeSet { branches: windows };
-    assert!(windows.contains_bounds(Ecosystem::Semver, "v1.2.2").unwrap());
-    assert!(windows.contains_bounds(Ecosystem::Semver, "1.2.2").unwrap());
-    assert!(!windows.contains_bounds(Ecosystem::Semver, "1.2.4").unwrap());
+
+    assert!(osv_range_contains(osv("Go"), &affected, "v1.2.2").unwrap());
+    assert!(osv_range_contains(osv("Go"), &affected, "1.2.2").unwrap());
+    assert!(!osv_range_contains(osv("Go"), &affected, "1.2.4").unwrap());
 }
 
 #[test]
 fn test_osv_ecosystem_unknown_is_an_error() {
     // An unmapped ecosystem must not silently fall back to a heuristic
     // comparator; the caller opts into `generic` explicitly instead.
-    for name in ["GitHub Actions", "OSS-Fuzz", "Android"] {
+    for name in ["OSS-Fuzz", "ConanCenter"] {
         let error = osv_ecosystem(name).unwrap_err();
         assert!(error.contains("unsupported OSV ecosystem"), "{name}: {error}");
         assert!(error.contains("ecosystem='generic'"), "{name}: {error}");
     }
+}
+
+#[test]
+fn test_osv_ecosystem_nested_names() {
+    assert_eq!(osv("Root:PyPI"), Ecosystem::Pep440);
+    assert_eq!(osv("Echo:Maven"), Ecosystem::Maven);
+    assert_eq!(osv("Red Hat Lightwell:NuGet"), Ecosystem::Nuget);
+    assert_eq!(osv("Raspberry Pi OS:12"), Ecosystem::Debian);
+    assert_eq!(osv("CentOS:6"), Ecosystem::Rpm);
+    assert_eq!(osv("opam"), Ecosystem::Debian);
+    assert_eq!(osv("GHC"), Ecosystem::Hackage);
+    assert_eq!(osv("Kubernetes"), Ecosystem::Semver);
+    assert_eq!(osv("VSCode"), Ecosystem::Semver);
+    assert_eq!(osv("GitHub Actions"), Ecosystem::Generic);
+    assert_eq!(osv("Linux"), Ecosystem::Generic);
+    // Nested names as the records write them.
+    assert_eq!(osv("TuxCare:CentOS-Stream:8"), Ecosystem::Rpm);
+    assert_eq!(osv("TuxCare:RHEL:7"), Ecosystem::Rpm);
+    assert_eq!(osv("TuxCare:npm"), Ecosystem::Npm);
+    assert_eq!(osv("Root:Ubuntu:22.04"), Ecosystem::Debian);
+    assert_eq!(osv("BellSoft Hardened Containers:stream"), Ecosystem::Alpine);
+}
+
+#[test]
+fn test_osv_layered_name_needs_a_known_base() {
+    // Without the nested ecosystem there is nothing to order the versions by,
+    // and the error names the whole input, not just the unknown part.
+    for name in [
+        "TuxCare",
+        "Root",
+        "Docker Hardened Images",
+        "Red Hat Lightwell",
+        "TuxCare:NoSuchDistro:1",
+        "Root:OSS-Fuzz",
+    ] {
+        let error = osv_ecosystem(name).unwrap_err();
+        assert!(error.contains("unsupported OSV ecosystem"), "{name}: {error}");
+        assert!(error.contains(name), "{name}: {error}");
+    }
+}
+
+#[test]
+fn test_osv_rebuilds_order_versions_like_the_distro() {
+    // Version strings as the records write them: a vulnerable release and the
+    // rebuild that fixes it.
+    let cases = [
+        (
+            "TuxCare:Ubuntu:16.04",
+            Ecosystem::Debian,
+            "1.0.2g-1ubuntu4.21",
+            "1.0.2g-1ubuntu4.21+tuxcare.els2",
+        ),
+        (
+            "TuxCare:CentOS:8.4",
+            Ecosystem::Rpm,
+            "1:1.1.1g-15.el8.4.tuxcare.els1",
+            "1:1.1.1g-15.el8.4.tuxcare.els2",
+        ),
+        (
+            "TuxCare:OracleLinux:6",
+            Ecosystem::Rpm,
+            "1.0.1e-60.0.1.el6.cloudlinux.ol.els",
+            "1.0.1e-62.el6.cloudlinux.els6",
+        ),
+        ("Azure Linux:3", Ecosystem::Rpm, "1.1.1k-28", "1.1.1k-29"),
+        ("Root:Alpine:3.17", Ecosystem::Alpine, "3.0.19-r00077", "3.0.19-r00079"),
+        (
+            "Root:Debian:11",
+            Ecosystem::Debian,
+            "1.1.1w-0+deb11u8.aikido.4",
+            "1.1.1w-0+deb11u8.aikido.5",
+        ),
+        ("Echo", Ecosystem::Debian, "3.5.0+e2", "3.5.0+e3"),
+        ("Docker Hardened Images:Alpine:3.23", Ecosystem::Alpine, "3.5.7-r0", "3.5.9-r2"),
+        (
+            "Docker Hardened Images:Debian:13",
+            Ecosystem::Debian,
+            "3.5.7-1~deb13u2+dhi0",
+            "3.5.7-1~deb13u3+dhi0",
+        ),
+        ("CleanStart", Ecosystem::Alpine, "1.1.1a-r0", "1.1.1j-r0"),
+        ("BellSoft Hardened Containers:23", Ecosystem::Alpine, "3.0.10-r0", "3.0.12-r5"),
+    ];
+    for (name, ecosystem, vulnerable, fixed) in cases {
+        assert_eq!(osv(name), ecosystem, "{name}");
+        let events = [OsvEvent::Introduced("0".into()), OsvEvent::Fixed(fixed.into())];
+        assert!(
+            osv_range_contains(ecosystem, &events, vulnerable).unwrap(),
+            "{name}: {vulnerable}"
+        );
+        assert!(
+            !osv_range_contains(ecosystem, &events, fixed).unwrap(),
+            "{name}: {fixed} is the fix"
+        );
+    }
+}
+
+#[test]
+fn test_osv_debian_rebuild_suffix_needs_the_debian_order() {
+    // The suffix is what makes the rebuild newer. The generic order drops
+    // everything after `+` and reports the vulnerable release as fixed.
+    let rebuilds = [
+        ("1.0.2g-1ubuntu4.21", "1.0.2g-1ubuntu4.21+tuxcare.els2"),
+        ("3.5.0+e2", "3.5.0+e3"),
+        ("1.1.1w-0+deb11u8.aikido.4", "1.1.1w-0+deb11u8.aikido.5"),
+    ];
+    for (vulnerable, fixed) in rebuilds {
+        let events = [OsvEvent::Fixed(fixed.into())];
+        assert!(
+            osv_range_contains(Ecosystem::Debian, &events, vulnerable).unwrap(),
+            "{vulnerable}"
+        );
+        assert!(
+            !osv_range_contains(Ecosystem::Generic, &events, vulnerable).unwrap(),
+            "{vulnerable}"
+        );
+    }
+}
+
+#[test]
+fn test_osv_linux_orders_kernel_tags() {
+    // Kernel records list git tags with the `v` prefix; a version without it
+    // names the same release.
+    let linux = osv("Linux");
+    let events = [OsvEvent::Introduced("v6.1.75".into()), OsvEvent::Fixed("v6.1.76".into())];
+    assert!(osv_range_contains(linux, &events, "6.1.75").unwrap());
+    assert!(osv_range_contains(linux, &events, "v6.1.75").unwrap());
+    assert!(!osv_range_contains(linux, &events, "v6.1.76").unwrap());
+}
+
+#[test]
+fn test_osv_github_actions_versions_are_tags() {
+    let actions = osv("GitHub Actions");
+    let events = [OsvEvent::Introduced("0".into()), OsvEvent::Fixed("41".into())];
+    assert!(osv_range_contains(actions, &events, "40").unwrap());
+    assert!(!osv_range_contains(actions, &events, "41").unwrap());
 }
 
 // ====================================================================
@@ -157,8 +293,7 @@ fn test_osv_ecosystem_unknown_is_an_error() {
 // ====================================================================
 
 fn affected(ecosystem: Ecosystem, events: &[OsvEvent], version: &str) -> bool {
-    let windows = osv_range_windows(ecosystem, events).unwrap();
-    RangeSet { branches: windows }.contains_bounds(ecosystem, version).unwrap()
+    osv_range_contains(ecosystem, events, version).unwrap()
 }
 
 fn introduced(version: &str) -> OsvEvent {
@@ -229,7 +364,7 @@ fn test_osv_star_limit_lifts_every_limit() {
 #[test]
 fn test_osv_invalid_limit_is_an_error() {
     let events = [introduced("0"), limit("not-a-version")];
-    assert!(osv_range_windows(Ecosystem::Npm, &events).is_err());
+    assert!(osv_range_contains(Ecosystem::Npm, &events, "1.0.0").is_err());
 }
 
 #[test]
@@ -261,13 +396,13 @@ fn test_osv_maven_timeline_does_not_panic() {
     // Maven's comparator has a cycle; sorting must tolerate it.
     let events =
         [introduced("1-foo.sp-0"), introduced("1-foo-alpha"), fixed("1-foo"), introduced("1")];
-    assert!(osv_range_windows(Ecosystem::Maven, &events).is_ok());
+    assert!(osv_range_contains(Ecosystem::Maven, &events, "1.0.0").is_ok());
 }
 
 #[test]
 fn test_osv_invalid_event_version_is_an_error() {
     let events = [introduced("not-a-version")];
-    assert!(osv_range_windows(Ecosystem::Npm, &events).is_err());
+    assert!(osv_range_contains(Ecosystem::Npm, &events, "1.0.0").is_err());
 }
 
 // ====================================================================
@@ -333,6 +468,36 @@ fn test_purl_type_must_be_a_type() {
     for invalid in ["", "npm/x", "npm?y", "npm#z", "1npm", "np m", "npm@x"] {
         assert!(validate_purl_type(invalid).is_err(), "{invalid:?}");
     }
+}
+
+#[test]
+fn test_purl_types_that_reuse_another_order() {
+    // Registered PURL types that anyver serves with one of its own modes.
+    let types = [
+        ("hackage", Ecosystem::Hackage),
+        ("alpm", Ecosystem::Arch),
+        ("opam", Ecosystem::Debian),
+        ("vscode-extension", Ecosystem::Semver),
+        ("cocoapods", Ecosystem::Generic),
+        ("otp", Ecosystem::Generic),
+    ];
+    for (package_type, ecosystem) in types {
+        let purl = Purl::parse(&format!("pkg:{package_type}/name@1.2.3")).unwrap();
+        assert_eq!(purl.ecosystem(), Some(ecosystem), "{package_type}");
+    }
+    // Types with commit-based versions have no order to offer.
+    for package_type in ["git", "github", "huggingface"] {
+        let purl = Purl::parse(&format!("pkg:{package_type}/owner/name@1.2.3")).unwrap();
+        assert_eq!(purl.ecosystem(), None, "{package_type}");
+    }
+}
+
+#[test]
+fn test_hackage_purl_and_vers_name_the_same_mode() {
+    // `vers:hackage/` was already accepted; the purl must resolve to it too.
+    let vers = Vers::parse("vers:hackage/>=2.2").unwrap();
+    let purl = Purl::parse("pkg:hackage/mtl@2.2.2").unwrap();
+    assert_eq!(purl.ecosystem(), Some(vers.ecosystem));
 }
 
 // ====================================================================

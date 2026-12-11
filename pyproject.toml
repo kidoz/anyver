@@ -30,7 +30,6 @@ lint = ["ruff>=0.17.6"]
 [tool.maturin]
 python-source = "python"
 module-name = "anyver._anyver"
-features = ["pyo3/extension-module"]
 include = [{ path = "python/anyver/py.typed", format = "wheel" }]
 
 [tool.pytest.ini_options]

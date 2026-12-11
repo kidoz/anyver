@@ -7,7 +7,7 @@
 
 A high-performance Python library (written in Rust via PyO3) for parsing and comparing software version strings across all major package ecosystems.
 
-Handles: **SemVer, PEP 440, npm, Go modules, Debian/dpkg, RPM, Ruby Gems, Maven, NuGet, Composer, Crates.io, Hex, Swift PM, CalVer, Alpine, Docker, Conda, Arch/pacman, Gentoo/Portage, R/CRAN, Spack, Dart pub, Julia Pkg, Terraform/OpenTofu, Helm, CPAN, Nix, Homebrew, FreeBSD pkg, Hackage/Cabal, JDK runtime versions** — with a single generic parser, ecosystem-specific modes, range helpers, and security-interoperability utilities.
+Handles: **SemVer, PEP 440, npm, Go modules, Debian/dpkg, RPM, Ruby Gems, Maven, NuGet, Composer, Crates.io, Hex, Swift PM, CalVer, Alpine, Docker, Conda, Arch/pacman, Gentoo/Portage, R/CRAN, Spack, Dart pub, Julia Pkg, Terraform/OpenTofu, Helm, CPAN, Nix, Homebrew, FreeBSD pkg, Hackage/Cabal, JDK runtime versions, Android, Bitnami** — with a single generic parser, ecosystem-specific modes, range helpers, and security-interoperability utilities.
 
 ## Installation
 
@@ -126,6 +126,20 @@ anyver.range_contains("1.2.7", "1.2.x")              # True
 anyver.range_contains("1.5.0", "[1.0.0,2.0.0)")      # True
 anyver.ranges_intersect(">=1.0,<2.0", ">=1.5,<3.0")  # True
 ```
+
+Use `VersionRange` to compile the bounds once when testing many versions.
+
+```python
+allowed = anyver.VersionRange(">=1.2.0,<2.0.0", "semver")
+"1.4.0" in allowed                                # True
+allowed.contains("2.0.0")                        # False
+allowed.intersects(anyver.VersionRange("^1.3.0", "semver"))  # True
+```
+
+Construction validates every branch, including branches after a wildcard.
+Intersecting compiled ranges from different ecosystems raises `ValueError`.
+SemVer intersections check for an admissible version even between adjacent
+prereleases, so `>1.0.0-alpha` and `<1.0.0-alpha.0` do not overlap.
 
 ## Stable Version Filtering
 
@@ -255,7 +269,7 @@ anyver.compare("1!0.1", "2.0", ecosystem="pep440")     # 1
 # conda/mamba, arch/pacman, gentoo/portage, cran/r,
 # spack, dart/pub/flutter, julia, terraform/opentofu, helm,
 # cpan/perl, nix/nixpkgs, homebrew/brew, freebsd/freebsd-pkg,
-# hackage/cabal, jdk/openjdk/java-runtime
+# hackage/cabal, jdk/openjdk/java-runtime, android, bitnami
 ```
 
 | Comparison used | Ecosystem modes |
@@ -393,6 +407,10 @@ still accepted as separators on input for compatibility, but `build_vers()`
 always emits the canonical `|` form. Use `satisfies()` for npm/cargo-style
 shorthand (`^1.2.3`, `~1.2`, `1.2.x`); VERS has no shorthand syntax.
 
+Maven, RubyGems and Arch use the same total order as `sort_key()` for
+VERS constraints and OSV event timelines. This keeps VERS results independent
+of the order in which the caller supplies the constraints.
+
 **OSV.** Each `introduced` → `fixed`/`last_affected` pair in a range is its own
 affected window, and a range with several pairs matches versions in any of them.
 Events are ordered by version before evaluation, so a `fixed` listed before its
@@ -416,16 +434,49 @@ matches never need the ecosystem; only an `ECOSYSTEM` range does. Pass
 `ecosystem="generic"` to opt into that comparison, or resolve names up front:
 
 ```python
-anyver.osv_ecosystem("Debian:11")   # "debian"
-anyver.osv_ecosystem("Go")          # "semver"
+anyver.osv_ecosystem("Debian:11")             # "debian"
+anyver.osv_ecosystem("Go")                    # "semver"
+anyver.osv_ecosystem("TuxCare:Ubuntu:18.04")  # "debian"
+anyver.osv_ecosystem("Root:Alpine:3.21")      # "alpine"
 
 affected = {
-    "package": {"ecosystem": "Android", "name": "demo"},
+    "package": {"ecosystem": "OSS-Fuzz", "name": "demo"},
     "ranges": [{"events": [{"introduced": "1.0.0"}, {"fixed": "2.0.0"}]}],
 }
 anyver.osv_affected("1.5.0", affected)                        # ValueError
 anyver.osv_affected("1.5.0", affected, ecosystem="generic")   # True
 ```
+
+OSV matching limits each UTF-8 field to 4,096 bytes and each query to 4 MiB
+of processed strings and 65,536 combined version, range and event entries.
+Ecosystem names support up to 16 nested layers. Exceeding these limits raises
+`ValueError`. Exact entries in `versions` match the original query before
+application version normalization or range comparison.
+
+**Layered ecosystems.** A hardened rebuild of a distro's packages orders its
+versions as the distro does, so the nested ecosystem decides: `TuxCare:Ubuntu:18.04`,
+`Root:Debian:12` and bare `Echo` use the Debian order; `TuxCare:CentOS:8.4`,
+`TuxCare:RHEL:7` and `Azure Linux:3` the RPM order; `Root:Alpine:3.21`,
+`Docker Hardened Images:Alpine:3.23`, `CleanStart` and `BellSoft Hardened
+Containers` the Alpine order; `Root:PyPI` the PEP 440 order. A layered name
+without a nested ecosystem (`TuxCare`, `Root`) is an error. `GitHub Actions`
+and the Linux kernel (`Linux`) use the generic order, `Kubernetes` orders like
+`Go`, and `GHC` like Hackage. The order has to be the distro's own: the generic
+one drops everything after `+` and would report a vulnerable release as fixed
+by a rebuild such as `1.0.2g-1ubuntu4.21+tuxcare.els2`.
+
+**Android.** A security bulletin names a version as `<branch>:<security patch
+level>`, such as `15:2026-06-01`, and `ecosystem="android"` orders versions by
+branch and then patch level. The colon is not an epoch: `16-qpr2:2026-06-01`
+does not sort below `1:2026-11-01`. The public `epoch` is zero and `segments()` starts with the branch followed by patch components. A bare branch is its start (`15` equals
+`15:0`). A kernel entry is written without a branch (`introduced: ":0"`,
+`fixed: ":2026-08-05"`) and covers every branch below that patch level.
+
+**Bitnami.** A Bitnami record describes the application's version, so
+`osv_affected()` matches the application version of an image tag:
+`6.4.3-debian-12-r10` is version 6.4.3, revision 10, and is not affected by a
+range that ends at 6.4.3. `ecosystem="bitnami"` orders tags by application
+version, then revision, so a rebuild ranks above the release it rebuilds.
 
 **Ranges.** A blank range is an error, not a universal match — pass `*` to match
 every version. npm ranges admit prereleases only when that same AND branch
@@ -452,7 +503,11 @@ An upper-bound increment beyond `u64::MAX` raises `ValueError`.
 > the characters that would change how a purl is split (`/`, `@`, `?`, `#` and
 > whitespace), so a name cannot inject a namespace or a version, and raises
 > `ValueError` for a type that is not a purl type. `+` and `:` stay literal and
-> `%` is left alone, so already-encoded input is not encoded twice.
+> `%` is left alone, so already-encoded input is not encoded twice. A purl
+> type that anyver serves with one of its modes resolves to it:
+> `pkg:hackage/…` to `hackage`, `pkg:alpm/…` to `arch`, `pkg:opam/…` to
+> `debian`, `pkg:vscode-extension/…` to `semver`, `pkg:cocoapods/…` and
+> `pkg:otp/…` to `generic`, and `pkg:bitnami/…` to `bitnami`.
 
 ## Cross-Ecosystem Examples
 
@@ -485,6 +540,14 @@ Version("3.2") < Version("3.10")
 
 # Epoch overrides everything
 Version("1:0.1") > Version("999.0")
+
+# Android — `<branch>:<security patch level>`; the colon is not an epoch
+anyver.sort_versions(["16-qpr2:0", "15:2026-06-01", "15:0"], ecosystem="android")
+# ["15:0", "15:2026-06-01", "16-qpr2:0"]
+
+# Bitnami — a rebuild ranks above the release it rebuilds
+anyver.compare("6.4.3-debian-12-r10", "6.4.3", ecosystem="bitnami")   #  1
+anyver.compare("1.0.0-rc-2", "1.0.0", ecosystem="bitnami")            # -1 — the suffix is the version's own
 ```
 
 ## Performance
@@ -504,10 +567,11 @@ Built in Rust for speed. Typical benchmarks (Apple M-series):
 
 `anyver` follows [Semantic Versioning](https://semver.org/).
 
-Version **2.2.1** is a maintenance patch: Rust and Python development
-dependencies are refreshed, and the `to_dict()` example and Ruby detection
-rule in this README are corrected. There are no API or behavior changes; see
-the [2.2.1 changelog](CHANGELOG.md#221---2026-11-25).
+Version **2.3.0** adds compiled ranges, Android security-bulletin and Bitnami
+image-tag ordering, and layered OSV ecosystem resolution. Range validation now
+checks every branch, and VERS and OSV timelines share one total order in
+Maven, RubyGems, and Arch. See the [2.3.0 migration
+notes](CHANGELOG.md#230---2026-12-12) before upgrading from 2.2.1.
 
 The public API surface covered by SemVer guarantees:
 
@@ -531,6 +595,7 @@ The public API surface covered by SemVer guarantees:
 
 **Experimental** (may change within minor versions until documented stable):
 
+- The reusable `VersionRange` class and its methods.
 - `Version.sort_key()` tuple shape (the encoding scheme can evolve if new
   ecosystems require additional distinguishing fields). This exception does
   not cover removing support for an ecosystem or starting to raise errors.

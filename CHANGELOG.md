@@ -1,5 +1,70 @@
 # Changelog 
 
+## [2.3.0] - 2026-12-12
+
+This release adds compiled version ranges and expands OSV coverage. It also
+changes validation and matching for malformed ranges and advisory records.
+
+### Added
+- `VersionRange(range, ecosystem)` compiles reusable bounds for `contains()`,
+  Python membership tests and `intersects()`.
+- `ecosystem="android"` orders Android security-bulletin versions, which a
+  bulletin writes as `<branch>:<security patch level>` (`15:2026-06-01`). The
+  branch orders first and the patch level only within it, so the colon is not
+  an epoch; a bare `15` equals `15:0`.
+- `ecosystem="bitnami"` orders Bitnami image tags by application version and
+  then rebuild revision, so `6.4.3-debian-12-r10` follows `6.4.3` instead of
+  preceding it as a SemVer pre-release would.
+- `osv_ecosystem()` and `osv_affected()` resolve layered OSV ecosystems
+  through the one they name, because a hardened rebuild orders its versions
+  like the distro it is built on: `TuxCare:Ubuntu:18.04`, `Root:Debian:12`
+  and bare `Echo` use the Debian order; `TuxCare:CentOS:8.4`, `TuxCare:RHEL:7`
+  and `Azure Linux:3` the RPM order; `Root:Alpine:3.21`,
+  `Docker Hardened Images:Alpine:3.23`, `CleanStart` and `BellSoft Hardened
+  Containers` the Alpine order. `GitHub Actions` and `Linux` use the generic
+  order, `Kubernetes` orders like `Go`, `GHC` like Hackage, and `opam` like
+  Debian.
+- An Android event written without a branch (`:0` → `:2026-08-05`) covers
+  every branch.
+- `Android` and `Bitnami` are recognised as OSV ecosystems. A Bitnami record
+  is matched against the application version of the queried image tag.
+
+### Fixed
+- Validate every range branch up front. Check discrete SemVer and Hackage
+  intersections for an admissible version. Use total ordering for VERS and
+  OSV timelines in Maven, RubyGems and Arch modes.
+- Generic comparisons use the same input for a version object and its raw text.
+  Android metadata now reports epoch zero and includes the branch in its segments.
+- Match bare Android branches against kernel windows and preserve exact
+  Bitnami tags when checking explicitly listed OSV versions.
+
+### Security
+- Bound OSV inputs and ecosystem nesting, sort events in stable order and
+  evaluate limits separately to avoid multiplying windows by limits.
+- Pin CI actions, audit dependencies, test Rust 1.93 and smoke-test each
+  release wheel before publication.
+
+### PURL
+- `parse_purl()` and `purl_ecosystem()` resolve `pkg:hackage/…` to `hackage`,
+  as `vers:hackage/` already did, and further resolve `alpm` to `arch`, `opam`
+  to `debian`, `vscode-extension` to `semver`, `cocoapods` and `otp` to
+  `generic`, and `bitnami` to `bitnami`.
+
+### Migration
+- A range is compiled when constructed, so every branch is validated even when
+  a wildcard or an earlier OR branch would match the query. Malformed bounds
+  that were previously ignored now raise `ValueError`.
+- `intersects()` checks the discrete SemVer and Hackage domains, so adjacent
+  prerelease bounds such as `>1.0.0-alpha` and `<1.0.0-alpha.0` no longer
+  report an overlap.
+- VERS containment and OSV timeline evaluation use the same total order as
+  `sort_key()` in Maven, RubyGems and Arch, so results no longer depend on the
+  order of constraints or events. `compare()` keeps each ecosystem's native
+  result.
+- Comparing a `Version` object in generic mode uses the generic parse of its
+  raw text, matching a comparison against that text directly. This can change
+  results for objects constructed in another ecosystem.
+
 ## [2.2.1] - 2026-11-25
 
 Patch release on top of v2.2.0 with dependency refreshes and documentation

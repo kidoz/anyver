@@ -9,29 +9,9 @@ use pyo3::types::{PyDict, PyTuple, PyType};
 use std::cmp::Ordering;
 
 use crate::parser::{Ecosystem, ParsedVersion, Seg, autodetect_ecosystem, parse};
-use crate::strategies::{ParsedRepr, compare_for_ecosystem, generic_sort_key, parse_for_ecosystem};
+use crate::strategies::{ParsedRepr, parse_for_ecosystem};
 
 use super::conv::{SegToPy, eco_from_str, extract_parsed_for_ecosystem, value_error};
-
-/// Tuple encoding shared by the portable sort key and Python hashing.
-fn version_key(version: &PyVersion) -> Vec<(i32, u64, String)> {
-    match &version.repr {
-        ParsedRepr::Pep440(p) => p.key().to_vec(),
-        ParsedRepr::Semver(v) => v.sort_key(),
-        ParsedRepr::Generic(p) => generic_sort_key(p),
-        ParsedRepr::Debian(v) => v.sort_key(),
-        ParsedRepr::Rpm(v) => v.sort_key(),
-        ParsedRepr::Maven(v) => v.sort_key(),
-        ParsedRepr::Hackage(v) => v.iter().map(|&part| (0, part, String::new())).collect(),
-        ParsedRepr::Jdk(v) => v.sort_key(),
-        ParsedRepr::Nuget(v) => v.key().clone(),
-        ParsedRepr::Ruby(v) => v.sort_key(),
-        ParsedRepr::Cpan(v) => v.sort_key(),
-        ParsedRepr::Alpine(v) => v.key.clone(),
-        ParsedRepr::Arch(v) => v.sort_key(),
-        ParsedRepr::Homebrew(key) => key.clone(),
-    }
-}
 
 #[pyclass(name = "Version", module = "anyver", from_py_object)]
 #[derive(Debug, Clone)]
@@ -81,12 +61,12 @@ impl PyVersion {
                     "ordering requires matching ecosystems; use compare()",
                 ));
             }
-            compare_for_ecosystem(self.eco, &self.repr, &v.repr)
+            self.repr.compare(&v.repr)
         } else if equality {
             return Ok(py.NotImplemented().into_bound(py));
         } else if let Ok(s) = other.extract::<String>() {
             let parsed = parse_for_ecosystem(self.eco, &s).map_err(value_error)?;
-            compare_for_ecosystem(self.eco, &self.repr, &parsed)
+            self.repr.compare(&parsed)
         } else {
             return Ok(py.NotImplemented().into_bound(py));
         };
@@ -146,7 +126,7 @@ impl PyVersion {
             ParsedRepr::Debian(v) => v.hash_key().hash(&mut hasher),
             ParsedRepr::Maven(v) => v.canonical().hash(&mut hasher),
             ParsedRepr::Arch(v) => v.hash_key().hash(&mut hasher),
-            _ => version_key(self).hash(&mut hasher),
+            _ => self.repr.sort_key().hash(&mut hasher),
         }
         hasher.finish()
     }
@@ -253,7 +233,7 @@ impl PyVersion {
             parse_for_ecosystem(eco, &self.inner.raw).map_err(value_error)?
         };
         let right = extract_parsed_for_ecosystem(other, eco)?;
-        Ok(match compare_for_ecosystem(eco, &left, &right) {
+        Ok(match left.compare(&right) {
             Ordering::Less => -1,
             Ordering::Equal => 0,
             Ordering::Greater => 1,
@@ -318,6 +298,6 @@ impl PyVersion {
     }
 
     fn sort_key<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(py, version_key(self))
+        PyTuple::new(py, self.repr.sort_key())
     }
 }

@@ -11,17 +11,18 @@
 //! - [`maven`]      — Apache Maven `ComparableVersion`
 //! - `hackage`      — dotted numeric package versions
 //! - `jdk`          — Java runtime version strings
+//! - [`android`]      — Android security-bulletin versions (`branch:spl`)
+//! - [`bitnami`]      — Bitnami container image tags
 //! - [`validators`] — per-ecosystem input preconditions
-//! - [`registry`]   — `VersionStrategy` trait, `ParsedRepr`, ecosystem dispatch
+//! - [`registry`]   — `ParsedRepr`, ecosystem dispatch
 //!
-//! The per-ecosystem modules are used only by [`registry`] (via `super::`), so
-//! the facade re-exports just the surface the rest of the crate links against:
-//! the dispatch entry points and `ParsedRepr` from [`registry`], plus the two
-//! generic comparator helpers `python.rs` calls directly. The
-//! `crate::strategies::<name>` paths used elsewhere are unchanged by the split.
+//! The registry owns parsing, native comparison, portable keys and version
+//! views. Collections and advisory timelines share its total ordering.
 
 mod alpine;
+mod android;
 mod arch;
+mod bitnami;
 mod cpan;
 mod debian;
 mod generic;
@@ -41,6 +42,7 @@ mod validators;
 /// Comparisons are meaningful only within the same ecosystem.
 pub(crate) type SortKey = Vec<(i32, u64, String)>;
 
+pub(crate) use bitnami::bitnami_app_version;
 pub(crate) use generic::*;
 pub(crate) use pep440::compatible_upper_bound;
 pub(crate) use registry::*;
@@ -54,4 +56,6 @@ pub(crate) use debian::verrevcmp;
 pub(crate) use maven::parse_maven;
 #[cfg(test)]
 pub(crate) use rpm::rpmverscmp;
-pub(crate) use semver::{SemVer, cmp_semver_strict, parse_semver_strict};
+#[cfg(test)]
+pub(crate) use semver::parse_semver_strict;
+pub(crate) use semver::{SemVer, cmp_semver_strict};

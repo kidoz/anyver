@@ -9,3 +9,16 @@ __pycache__/
 .DS_Store
 /test_anyver_rpm
 /test_parse
+
+/.jetaprog/
+/.agents/
+/.claude/
+/.codex/
+ai-agents-standards-v*
+.ai-standard-install.json
+.aiexclude
+.mcp.json
+AGENTS.md
+ARCHIVE_INDEX.md
+CLAUDE.md
+GEMINI.md

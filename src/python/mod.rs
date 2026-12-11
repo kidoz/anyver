@@ -32,6 +32,7 @@ pub(crate) use constraints::parse_constraint;
 #[pymodule(name = "_anyver")]
 fn anyver_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<pyversion::PyVersion>()?;
+    m.add_class::<constraints::PyVersionRange>()?;
     m.add_function(wrap_pyfunction!(compare::version, m)?)?;
     m.add_function(wrap_pyfunction!(compare::compare, m)?)?;
     m.add_function(wrap_pyfunction!(compare::compare_semver_strict, m)?)?;

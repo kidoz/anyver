@@ -39,135 +39,89 @@ pub(crate) fn strip_v(s: &str) -> &str {
     if b.len() > 1 && (b[0] == b'v' || b[0] == b'V') && b[1].is_ascii_digit() { &s[1..] } else { s }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Ecosystem {
-    Generic,
-    Semver,
-    Pep440,
-    Debian,
-    Rpm,
-    Ruby,
-    Maven,
-    Go,
-    Npm,
-    Nuget,
-    Composer,
-    Crates,
-    Hex,
-    Swift,
-    Calver,
-    Alpine,
-    Docker,
-    Conda,
-    Arch,
-    Gentoo,
-    Cran,
-    Spack,
-    Dart,
-    Julia,
-    Terraform,
-    Helm,
-    Cpan,
-    Nix,
-    Homebrew,
-    Freebsd,
-    Hackage,
-    Jdk,
+// API aliases, VERS spelling and PURL types. An alias need not be a package type.
+macro_rules! ecosystems {
+    ($($kind:ident: $name:literal $(| $alias:literal)* => $vers:literal, [$($purl:literal)|*];)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub(crate) enum Ecosystem { $($kind,)* }
+
+        impl Ecosystem {
+            pub(crate) fn from_str(input: &str) -> Result<Self, String> {
+                match input.to_ascii_lowercase().as_str() {
+                    $($name $(| $alias)* => Ok(Self::$kind),)*
+                    other => Err(format!("unsupported ecosystem '{other}'; expected one of: {}", [$($name),*].join(", "))),
+                }
+            }
+
+            pub(crate) fn as_str(self) -> &'static str {
+                match self { $(Self::$kind => $name,)* }
+            }
+
+            pub(crate) fn vers_scheme(self) -> &'static str {
+                match self { $(Self::$kind => $vers,)* }
+            }
+
+            pub(crate) fn from_purl_type(name: &str) -> Option<Self> {
+                match name {
+                    $($($purl => Some(Self::$kind),)*)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+ecosystems! {
+    Generic: "generic" => "generic", ["generic" | "cocoapods" | "otp"];
+    Semver: "semver" | "semver_strict" | "semver-strict" => "semver", ["vscode-extension"];
+    Pep440: "pep440" | "pep-440" | "python" | "pypi" => "pypi", ["pypi" | "python"];
+    Debian: "debian" | "dpkg" | "deb" => "deb", ["deb" | "debian" | "opam"];
+    Rpm: "rpm" | "redhat" => "rpm", ["rpm"];
+    Ruby: "ruby" | "gem" | "rubygems" => "gem", ["gem" | "rubygems"];
+    Maven: "maven" | "mvn" => "maven", ["maven"];
+    Go: "go" | "golang" => "golang", ["golang" | "go"];
+    Npm: "npm" | "node" | "nodejs" => "npm", ["npm"];
+    Nuget: "nuget" | "dotnet" => "nuget", ["nuget"];
+    Composer: "composer" | "packagist" | "php" => "composer", ["composer"];
+    Crates: "crates" | "cargo" | "crates.io" => "cargo", ["cargo" | "crates"];
+    Hex: "hex" | "elixir" | "erlang" => "hex", ["hex"];
+    Swift: "swift" | "swiftpm" => "swift", ["swift"];
+    Calver: "calver" => "calver", [];
+    Alpine: "alpine" | "apk" => "apk", ["alpine" | "apk"];
+    Docker: "docker" | "oci" => "docker", ["docker" | "oci"];
+    Conda: "conda" | "mamba" => "conda", ["conda"];
+    Arch: "arch" | "pacman" | "archlinux" => "arch", ["arch" | "pacman" | "alpm"];
+    Gentoo: "gentoo" | "portage" => "gentoo", ["gentoo" | "portage"];
+    Cran: "cran" | "r" | "r-cran" => "cran", ["cran" | "r"];
+    Spack: "spack" => "spack", ["spack"];
+    Dart: "dart" | "pub" | "flutter" => "dart", ["pub" | "dart"];
+    Julia: "julia" | "pkg" => "julia", ["julia"];
+    Terraform: "terraform" | "opentofu" => "terraform", ["terraform" | "opentofu"];
+    Helm: "helm" | "chart" | "charts" => "helm", ["helm"];
+    Cpan: "cpan" | "perl" => "cpan", ["cpan" | "perl"];
+    Nix: "nix" | "nixpkgs" => "nix", ["nix" | "nixpkgs"];
+    Homebrew: "homebrew" | "brew" => "homebrew", ["brew" | "homebrew"];
+    Freebsd: "freebsd" | "freebsd-pkg" => "freebsd", ["freebsd" | "pkg"];
+    Hackage: "hackage" | "cabal" => "hackage", ["hackage"];
+    Jdk: "jdk" | "openjdk" | "java-runtime" => "jdk", [];
+    Android: "android" => "android", [];
+    Bitnami: "bitnami" => "bitnami", ["bitnami"];
 }
 
 impl Ecosystem {
-    pub(crate) fn from_str(input: &str) -> Result<Self, String> {
-        match input.to_ascii_lowercase().as_str() {
-            "generic" => Ok(Self::Generic),
-            "semver" | "semver_strict" | "semver-strict" => Ok(Self::Semver),
-            "pep440" | "pep-440" | "python" | "pypi" => Ok(Self::Pep440),
-            "debian" | "dpkg" | "deb" => Ok(Self::Debian),
-            "rpm" | "redhat" => Ok(Self::Rpm),
-            "ruby" | "gem" | "rubygems" => Ok(Self::Ruby),
-            "maven" | "mvn" => Ok(Self::Maven),
-            "go" | "golang" => Ok(Self::Go),
-            "npm" | "node" | "nodejs" => Ok(Self::Npm),
-            "nuget" | "dotnet" => Ok(Self::Nuget),
-            "composer" | "packagist" | "php" => Ok(Self::Composer),
-            "crates" | "cargo" | "crates.io" => Ok(Self::Crates),
-            "hex" | "elixir" | "erlang" => Ok(Self::Hex),
-            "swift" | "swiftpm" => Ok(Self::Swift),
-            "calver" => Ok(Self::Calver),
-            "alpine" | "apk" => Ok(Self::Alpine),
-            "docker" | "oci" => Ok(Self::Docker),
-            "conda" | "mamba" => Ok(Self::Conda),
-            "arch" | "pacman" | "archlinux" => Ok(Self::Arch),
-            "gentoo" | "portage" => Ok(Self::Gentoo),
-            "cran" | "r" | "r-cran" => Ok(Self::Cran),
-            "spack" => Ok(Self::Spack),
-            "dart" | "pub" | "flutter" => Ok(Self::Dart),
-            "julia" | "pkg" => Ok(Self::Julia),
-            "terraform" | "opentofu" => Ok(Self::Terraform),
-            "helm" | "chart" | "charts" => Ok(Self::Helm),
-            "cpan" | "perl" => Ok(Self::Cpan),
-            "nix" | "nixpkgs" => Ok(Self::Nix),
-            "homebrew" | "brew" => Ok(Self::Homebrew),
-            "freebsd" | "freebsd-pkg" => Ok(Self::Freebsd),
-            "hackage" | "cabal" => Ok(Self::Hackage),
-            "jdk" | "openjdk" | "java-runtime" => Ok(Self::Jdk),
-            other => Err(format!(
-                "unsupported ecosystem '{other}'; expected one of: generic, semver, pep440, debian, rpm, ruby, maven, go, npm, nuget, composer, crates, hex, swift, calver, alpine, docker, conda, arch, gentoo, cran, spack, dart, julia, terraform, helm, cpan, nix, homebrew, freebsd, hackage, jdk"
-            )),
-        }
-    }
-
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Generic => "generic",
-            Self::Semver => "semver",
-            Self::Pep440 => "pep440",
-            Self::Debian => "debian",
-            Self::Rpm => "rpm",
-            Self::Ruby => "ruby",
-            Self::Maven => "maven",
-            Self::Go => "go",
-            Self::Npm => "npm",
-            Self::Nuget => "nuget",
-            Self::Composer => "composer",
-            Self::Crates => "crates",
-            Self::Hex => "hex",
-            Self::Swift => "swift",
-            Self::Calver => "calver",
-            Self::Alpine => "alpine",
-            Self::Docker => "docker",
-            Self::Conda => "conda",
-            Self::Arch => "arch",
-            Self::Gentoo => "gentoo",
-            Self::Cran => "cran",
-            Self::Spack => "spack",
-            Self::Dart => "dart",
-            Self::Julia => "julia",
-            Self::Terraform => "terraform",
-            Self::Helm => "helm",
-            Self::Cpan => "cpan",
-            Self::Nix => "nix",
-            Self::Homebrew => "homebrew",
-            Self::Freebsd => "freebsd",
-            Self::Hackage => "hackage",
-            Self::Jdk => "jdk",
-        }
-    }
-
-    /// The VERS versioning-scheme name for this ecosystem. VERS reuses the
-    /// PURL *type*, which differs from our own name for six ecosystems (`pypi`
-    /// not `pep440`, `deb` not `debian`, `apk` not `alpine`, …). Every value
-    /// returned here is accepted by [`Self::from_str`], so `vers:` strings
-    /// round-trip.
-    pub(crate) fn vers_scheme(self) -> &'static str {
-        match self {
-            Self::Pep440 => "pypi",
-            Self::Debian => "deb",
-            Self::Ruby => "gem",
-            Self::Go => "golang",
-            Self::Crates => "cargo",
-            Self::Alpine => "apk",
-            other => other.as_str(),
-        }
+    pub(crate) fn uses_semver(self) -> bool {
+        matches!(
+            self,
+            Self::Semver
+                | Self::Npm
+                | Self::Crates
+                | Self::Hex
+                | Self::Swift
+                | Self::Dart
+                | Self::Julia
+                | Self::Helm
+                | Self::Go
+        )
     }
 }
 

@@ -90,9 +90,10 @@ pub(crate) fn extract_parsed_for_ecosystem(
     ecosystem: Ecosystem,
 ) -> PyResult<ParsedRepr> {
     if let Ok(v) = obj.extract::<PyRef<PyVersion>>() {
-        match ecosystem {
-            Ecosystem::Generic => Ok(ParsedRepr::Generic(v.inner.clone())),
-            _ => parse_for_ecosystem(ecosystem, &v.inner.raw).map_err(value_error),
+        if ecosystem == v.eco {
+            Ok(v.repr.clone())
+        } else {
+            parse_for_ecosystem(ecosystem, &v.inner.raw).map_err(value_error)
         }
     } else if let Ok(s) = obj.extract::<String>() {
         parse_for_ecosystem(ecosystem, &s).map_err(value_error)

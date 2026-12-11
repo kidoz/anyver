@@ -5,14 +5,13 @@
 
 use crate::parser::{Ecosystem, strip_v};
 use crate::strategies::{
-    SemVer, cmp_semver_strict, compare_for_ecosystem, compatible_upper_bound, parse_for_ecosystem,
-    parse_semver_strict,
+    ParsedRepr, SemVer, cmp_semver_strict, compatible_upper_bound, parse_for_ecosystem,
 };
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RangeOp {
+enum RangeOp {
     Gt,
     Ge,
     Lt,
@@ -43,28 +42,21 @@ impl RangeOp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Comparator {
-    pub(crate) op: RangeOp,
-    pub(crate) version: String,
+struct Comparator {
+    op: RangeOp,
+    version: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct RangeSet {
-    pub(crate) branches: Vec<Vec<Comparator>>,
+    ecosystem: Ecosystem,
+    branches: Vec<Branch>,
 }
 
-#[derive(Debug, Clone)]
-struct Interval {
-    lower: Option<(String, bool)>,
-    upper: Option<(String, bool)>,
-    equals: Vec<String>,
-    not_equals: Vec<String>,
-}
-
-pub(crate) fn cmp_versions(ecosystem: Ecosystem, a: &str, b: &str) -> Result<Ordering, String> {
-    let pa = parse_for_ecosystem(ecosystem, a)?;
-    let pb = parse_for_ecosystem(ecosystem, b)?;
-    Ok(compare_for_ecosystem(ecosystem, &pa, &pb))
+#[derive(Debug)]
+enum Branch {
+    Semver(SemverBranch),
+    Other(Interval),
 }
 
 fn increment(n: u64) -> Result<u64, String> {
@@ -92,6 +84,7 @@ fn parse_num_prefix(input: &str) -> Option<(Vec<u64>, usize)> {
             return None;
         }
         if raw == "x" || raw == "X" || raw == "*" {
+            parse_wildcard(s)?;
             wildcard_at = Some(i);
             break;
         }
@@ -175,11 +168,13 @@ fn split_wildcard_prefix(rest: &str) -> (&str, &str) {
 /// The numeric components before a wildcard and the wildcard's position:
 /// `1.2.x` → `([1, 2], 2)`, `1.2.3.4.x` → `([1, 2, 3, 4], 4)`.
 fn parse_wildcard(core: &str) -> Option<(Vec<u64>, usize)> {
-    let core = core.split(['-', '+']).next()?;
+    if core.contains(['-', '+']) {
+        return None;
+    }
     let mut parts = Vec::new();
     for (depth, raw) in core.split('.').enumerate() {
         if is_wildcard(raw) {
-            return Some((parts, depth));
+            return core.split('.').skip(depth).all(is_wildcard).then_some((parts, depth));
         }
         parts.push(raw.parse().ok()?);
     }
@@ -308,7 +303,7 @@ fn expand_x_range(ecosystem: Ecosystem, token: &str) -> Result<Vec<Comparator>, 
     let (parts, depth) =
         parse_wildcard(core).ok_or_else(|| format!("invalid x-range: '{token}'"))?;
     if depth == 0 {
-        // Leading wildcard (`x.1`) — nothing is constrained.
+        // A wildcard-only pattern leaves the branch unconstrained.
         return Ok(Vec::new());
     }
     if ecosystem == Ecosystem::Pep440 {
@@ -532,6 +527,10 @@ fn split_branch(branch: &str) -> Vec<String> {
 }
 
 impl RangeSet {
+    pub(crate) fn ecosystem(&self) -> Ecosystem {
+        self.ecosystem
+    }
+
     pub(crate) fn parse(input: &str, ecosystem: Ecosystem) -> Result<Self, String> {
         let mut branches = Vec::new();
         for branch in input.split("||") {
@@ -550,119 +549,58 @@ impl RangeSet {
             for token in tokens {
                 clauses.extend(expand_token(&token, ecosystem)?);
             }
-            branches.push(clauses);
+            branches.push(if ecosystem.uses_semver() {
+                Branch::Semver(SemverBranch::compile(ecosystem, clauses)?)
+            } else {
+                Branch::Other(Interval::compile(ecosystem, clauses)?)
+            });
         }
-        Ok(Self { branches })
+        Ok(Self { ecosystem, branches })
     }
 
-    pub(crate) fn contains(&self, ecosystem: Ecosystem, version: &str) -> Result<bool, String> {
-        if ecosystem == Ecosystem::Npm {
-            let target = parse_semver_strict(version)?;
-            for branch in &self.branches {
-                if NpmBranch::parse(branch)?.contains(&target) {
-                    return Ok(true);
-                }
-            }
-            return Ok(false);
-        }
-        parse_for_ecosystem(ecosystem, version)?;
-        for branch in &self.branches {
-            if branch_contains(ecosystem, version, branch)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    pub(crate) fn contains(&self, version: &str) -> Result<bool, String> {
+        let target = parse_for_ecosystem(self.ecosystem, version)?;
+        Ok(self.branches.iter().any(|branch| match (branch, &target) {
+            (Branch::Semver(bounds), ParsedRepr::Semver(value)) => bounds.contains(value),
+            (Branch::Other(bounds), _) => bounds.contains(&target),
+            _ => false,
+        }))
     }
 
-    /// Raw interval containment, without package-manager prerelease admission.
-    /// OSV event windows use version ordering directly, even for npm records.
-    pub(crate) fn contains_bounds(
-        &self,
-        ecosystem: Ecosystem,
-        version: &str,
-    ) -> Result<bool, String> {
-        for branch in &self.branches {
-            if branch_contains(ecosystem, version, branch)? {
-                return Ok(true);
-            }
+    pub(crate) fn intersects(&self, other: &Self) -> Result<bool, String> {
+        if self.ecosystem != other.ecosystem {
+            return Err("cannot intersect ranges from different ecosystems".into());
         }
-        Ok(false)
-    }
-
-    pub(crate) fn intersects(&self, ecosystem: Ecosystem, other: &Self) -> Result<bool, String> {
-        for left in &self.branches {
-            for right in &other.branches {
-                if branches_intersect(ecosystem, left, right)? {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        Ok(self.branches.iter().any(|left| {
+            other.branches.iter().any(|right| match (left, right) {
+                (Branch::Semver(a), Branch::Semver(b)) => a.intersects(b),
+                (Branch::Other(a), Branch::Other(b)) => a.intersects(b, self.ecosystem),
+                _ => false,
+            })
+        }))
     }
 }
 
-fn branch_contains(
-    ecosystem: Ecosystem,
-    version: &str,
-    branch: &[Comparator],
-) -> Result<bool, String> {
-    for clause in branch {
-        let ord = cmp_versions(ecosystem, version, &clause.version)?;
-        if !clause.op.matches(ord) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Collapse a branch's clauses (which are `AND`ed) into one interval. Repeated
-/// bounds have to be *folded* — keeping only the last would make the result
-/// depend on clause order, so `>=2.0,>=1.0` would read as `>=1.0` and report a
-/// spurious overlap with `<1.5`.
-fn interval_for(ecosystem: Ecosystem, branch: &[Comparator]) -> Result<Interval, String> {
-    let mut interval =
-        Interval { lower: None, upper: None, equals: Vec::new(), not_equals: Vec::new() };
-    for clause in branch {
-        let bound = Some((clause.version.clone(), matches!(clause.op, RangeOp::Ge | RangeOp::Le)));
-        match clause.op {
-            RangeOp::Gt | RangeOp::Ge => {
-                interval.lower = tighter_lower(ecosystem, interval.lower.take(), bound)?;
-            }
-            RangeOp::Lt | RangeOp::Le => {
-                interval.upper = tighter_upper(ecosystem, interval.upper.take(), bound)?;
-            }
-            RangeOp::Eq => interval.equals.push(clause.version.clone()),
-            RangeOp::Ne => interval.not_equals.push(clause.version.clone()),
-        }
-    }
-    Ok(interval)
-}
-
-fn version_in_branch(
-    ecosystem: Ecosystem,
-    branch: &[Comparator],
-    version: &str,
-) -> Result<bool, String> {
-    RangeSet { branches: vec![branch.to_vec()] }.contains(ecosystem, version)
-}
-
-/// An npm AND-branch admits prereleases only on cores mentioned by one
-/// of its own positive comparators. Keep that rule when intersecting branches.
-#[derive(Default)]
-struct NpmBranch {
+/// All `SemVer` modes share the discrete version domain. Only npm restricts
+/// prereleases to cores mentioned by a positive comparator in the branch.
+#[derive(Debug, Default)]
+struct SemverBranch {
     lower: Option<(SemVer, bool)>,
     upper: Option<(SemVer, bool)>,
     excluded: HashSet<SemVer>,
+    npm: bool,
     prerelease_cores: HashSet<(u64, u64, u64)>,
 }
 
-impl NpmBranch {
-    fn parse(branch: &[Comparator]) -> Result<Self, String> {
-        let mut bounds = Self::default();
+impl SemverBranch {
+    fn compile(eco: Ecosystem, branch: Vec<Comparator>) -> Result<Self, String> {
+        let mut bounds = Self { npm: eco == Ecosystem::Npm, ..Self::default() };
         for clause in branch {
-            let value = parse_semver_strict(&clause.version)?;
+            let ParsedRepr::Semver(value) = parse_for_ecosystem(eco, &clause.version)? else {
+                return Err("expected a SemVer bound".into());
+            };
             let op = clause.op;
-            if value.pre.is_some() && op != RangeOp::Ne {
+            if bounds.npm && value.pre.is_some() && op != RangeOp::Ne {
                 bounds.prerelease_cores.insert(value.core());
             }
             if matches!(op, RangeOp::Gt | RangeOp::Ge | RangeOp::Eq) {
@@ -702,12 +640,13 @@ impl NpmBranch {
         }) && self.upper.as_ref().is_none_or(|(v, inclusive)| {
             RangeOp::from_upper(*inclusive).matches(cmp_semver_strict(target, v))
         }) && !self.excluded.contains(target)
-            && (target.pre.is_none() || self.prerelease_cores.contains(&target.core()))
+            && (!self.npm || target.pre.is_none() || self.prerelease_cores.contains(&target.core()))
     }
 
     fn intersects(&self, other: &Self) -> bool {
         let accepts = |v: &SemVer| self.contains(v) && other.contains(v);
-        if accepts(&SemVer::release(0, 0, 0)) {
+        let first_pre = |release| SemVer { pre: Some("0".into()), ..release };
+        if accepts(&SemVer::release(0, 0, 0)) || accepts(&first_pre(SemVer::release(0, 0, 0))) {
             return true;
         }
         for &(major, minor, patch) in self.prerelease_cores.intersection(&other.prerelease_cores) {
@@ -726,14 +665,17 @@ impl NpmBranch {
                     return true;
                 }
                 let next = if let Some(pre) = &v.pre {
-                    Some(SemVer {
-                        pre: Some(format!("{pre}.0")),
-                        ..SemVer::release(major, minor, patch)
-                    })
+                    SemVer { pre: Some(format!("{pre}.0")), ..SemVer::release(major, minor, patch) }
                 } else {
-                    v.next_release()
+                    let Some(next) = v.next_release() else {
+                        continue;
+                    };
+                    if accepts(&first_pre(next.clone())) {
+                        return true;
+                    }
+                    next
                 };
-                if next.is_some_and(|v| accepts(&v)) {
+                if accepts(&next) {
                     return true;
                 }
             }
@@ -742,94 +684,130 @@ impl NpmBranch {
     }
 }
 
-fn branches_intersect(
-    ecosystem: Ecosystem,
-    left: &[Comparator],
-    right: &[Comparator],
-) -> Result<bool, String> {
-    if ecosystem == Ecosystem::Npm {
-        return Ok(NpmBranch::parse(left)?.intersects(&NpmBranch::parse(right)?));
-    }
-    let li = interval_for(ecosystem, left)?;
-    let ri = interval_for(ecosystem, right)?;
-    for eq in &li.equals {
-        if version_in_branch(ecosystem, right, eq)? && version_in_branch(ecosystem, left, eq)? {
-            return Ok(true);
-        }
-    }
-    for eq in &ri.equals {
-        if version_in_branch(ecosystem, left, eq)? && version_in_branch(ecosystem, right, eq)? {
-            return Ok(true);
-        }
-    }
-    if !li.equals.is_empty() || !ri.equals.is_empty() {
-        return Ok(false);
-    }
-
-    let lower = tighter_lower(ecosystem, li.lower, ri.lower)?;
-    let upper = tighter_upper(ecosystem, li.upper, ri.upper)?;
-    let (Some((lv, lower_inc)), Some((uv, upper_inc))) = (&lower, &upper) else {
-        // Unbounded on at least one side, and neither side pins an exact
-        // version — the overlap is infinite, so no `!=` can empty it.
-        return Ok(true);
-    };
-    match cmp_versions(ecosystem, lv, uv)? {
-        Ordering::Less => Ok(true),
-        Ordering::Greater => Ok(false),
-        Ordering::Equal => {
-            if !(*lower_inc && *upper_inc) {
-                return Ok(false);
-            }
-            // The overlap has collapsed to the single version `lv`; a `!=` on
-            // either side excludes exactly that version and empties it.
-            for excluded in li.not_equals.iter().chain(ri.not_equals.iter()) {
-                if cmp_versions(ecosystem, lv, excluded)? == Ordering::Equal {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-    }
+/// A compiled conjunction. Bounds are parsed and tightened once, even when
+/// an earlier OR branch would have matched the query.
+#[derive(Debug, Default)]
+struct Interval {
+    lower: Option<(ParsedRepr, bool)>,
+    upper: Option<(ParsedRepr, bool)>,
+    equals: Vec<ParsedRepr>,
+    excluded: Vec<ParsedRepr>,
+    // Native comparisons can be non-transitive. A tighter endpoint then
+    // cannot stand in for all of the original predicates during membership.
+    retained: Vec<(RangeOp, ParsedRepr)>,
 }
 
-/// The more restrictive of two lower bounds — the greater version, and the
-/// exclusive one when they name the same version.
-fn tighter_lower(
-    ecosystem: Ecosystem,
-    a: Option<(String, bool)>,
-    b: Option<(String, bool)>,
-) -> Result<Option<(String, bool)>, String> {
-    match (a, b) {
-        (None, None) => Ok(None),
-        (Some(x), None) | (None, Some(x)) => Ok(Some(x)),
-        (Some(x), Some(y)) => {
-            let ord = cmp_versions(ecosystem, &x.0, &y.0)?;
-            Ok(Some(match ord {
-                Ordering::Less => y,
-                Ordering::Greater => x,
-                Ordering::Equal => (x.0, x.1 && y.1),
-            }))
+impl Interval {
+    fn compile(eco: Ecosystem, clauses: Vec<Comparator>) -> Result<Self, String> {
+        let mut interval = Self::default();
+        for clause in clauses {
+            let value = parse_for_ecosystem(eco, &clause.version)?;
+            if value.needs_order_key() && !matches!(clause.op, RangeOp::Eq | RangeOp::Ne) {
+                interval.retained.push((clause.op, value.clone()));
+            }
+            match clause.op {
+                RangeOp::Gt | RangeOp::Ge => Self::tighten(
+                    &mut interval.lower,
+                    value,
+                    clause.op == RangeOp::Ge,
+                    Ordering::Greater,
+                ),
+                RangeOp::Lt | RangeOp::Le => Self::tighten(
+                    &mut interval.upper,
+                    value,
+                    clause.op == RangeOp::Le,
+                    Ordering::Less,
+                ),
+                RangeOp::Eq => interval.equals.push(value),
+                RangeOp::Ne => interval.excluded.push(value),
+            }
         }
+        Ok(interval)
     }
-}
 
-/// The more restrictive of two upper bounds — the lesser version, and the
-/// exclusive one when they name the same version.
-fn tighter_upper(
-    ecosystem: Ecosystem,
-    a: Option<(String, bool)>,
-    b: Option<(String, bool)>,
-) -> Result<Option<(String, bool)>, String> {
-    match (a, b) {
-        (None, None) => Ok(None),
-        (Some(x), None) | (None, Some(x)) => Ok(Some(x)),
-        (Some(x), Some(y)) => {
-            let ord = cmp_versions(ecosystem, &x.0, &y.0)?;
-            Ok(Some(match ord {
-                Ordering::Less => x,
-                Ordering::Greater => y,
-                Ordering::Equal => (x.0, x.1 && y.1),
-            }))
+    fn tighten(
+        bound: &mut Option<(ParsedRepr, bool)>,
+        value: ParsedRepr,
+        inclusive: bool,
+        tighter: Ordering,
+    ) {
+        if let Some((old, closed)) = bound {
+            let ord = value.compare(old);
+            if ord.is_eq() {
+                *closed &= inclusive;
+            }
+            if ord != tighter {
+                return;
+            }
+        }
+        *bound = Some((value, inclusive));
+    }
+
+    fn contains(&self, value: &ParsedRepr) -> bool {
+        self.lower
+            .as_ref()
+            .is_none_or(|(v, inc)| RangeOp::from_lower(*inc).matches(value.compare(v)))
+            && self
+                .upper
+                .as_ref()
+                .is_none_or(|(v, inc)| RangeOp::from_upper(*inc).matches(value.compare(v)))
+            && self.retained.iter().all(|(op, v)| op.matches(value.compare(v)))
+            && self.equals.iter().all(|v| value.compare(v).is_eq())
+            && self.excluded.iter().all(|v| !value.compare(v).is_eq())
+    }
+
+    fn intersects(&self, other: &Self, eco: Ecosystem) -> bool {
+        let accepts = |v| self.contains(v) && other.contains(v);
+        if !self.equals.is_empty() || !other.equals.is_empty() {
+            return self.equals.iter().chain(&other.equals).any(accepts);
+        }
+        let lower = self.lower.iter().chain(&other.lower).max_by(|a, b| a.0.compare(&b.0));
+        if eco == Ecosystem::Hackage {
+            // Cabal compares numeric vectors lexicographically. Appending a
+            // zero gives the immediate successor, including after exclusions.
+            let mut parts = match lower {
+                Some((ParsedRepr::Hackage(parts), _)) => parts.clone(),
+                _ => vec![0],
+            };
+            // Only a contiguous run of excluded zero extensions can
+            // postpone the first witness. Inspect each exclusion once.
+            let excluded_lengths: HashSet<_> = self
+                .excluded
+                .iter()
+                .chain(&other.excluded)
+                .filter_map(|v| match v {
+                    ParsedRepr::Hackage(xs)
+                        if xs
+                            .strip_prefix(parts.as_slice())
+                            .is_some_and(|tail| tail.iter().all(|n| *n == 0)) =>
+                    {
+                        Some(xs.len())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if self
+                .lower
+                .iter()
+                .chain(&other.lower)
+                .any(|(v, inc)| !inc && matches!(v, ParsedRepr::Hackage(xs) if xs == &parts))
+            {
+                parts.push(0);
+            }
+            while excluded_lengths.contains(&parts.len()) {
+                parts.push(0);
+            }
+            let candidate = ParsedRepr::Hackage(parts);
+            return self.contains(&candidate) && other.contains(&candidate);
+        }
+        let upper = self.upper.iter().chain(&other.upper).min_by(|a, b| a.0.compare(&b.0));
+        match (lower, upper) {
+            (Some((lo, _)), Some((hi, _))) => match lo.compare(hi) {
+                Ordering::Less => true,
+                Ordering::Greater => false,
+                Ordering::Equal => accepts(lo),
+            },
+            _ => true,
         }
     }
 }

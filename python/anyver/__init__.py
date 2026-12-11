@@ -2,6 +2,7 @@
 
 from ._anyver import (
     Version,
+    VersionRange,
     batch_compare,
     build_purl,
     build_vers,
@@ -48,6 +49,7 @@ except Exception:
 __all__ = [
     "Version",
     "VersionLike",
+    "VersionRange",
     "__version__",
     "batch_compare",
     "build_purl",

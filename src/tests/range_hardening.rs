@@ -25,8 +25,8 @@ fn test_empty_branch_in_or_is_rejected() {
 #[test]
 fn test_star_still_matches_everything() {
     let range = RangeSet::parse("*", Ecosystem::Generic).unwrap();
-    assert!(range.contains(Ecosystem::Generic, "0.0.1").unwrap());
-    assert!(range.contains(Ecosystem::Generic, "99.0.0").unwrap());
+    assert!(range.contains("0.0.1").unwrap());
+    assert!(range.contains("99.0.0").unwrap());
 }
 
 // ====================================================================
@@ -36,7 +36,7 @@ fn test_star_still_matches_everything() {
 fn intersects(left: &str, right: &str) -> bool {
     RangeSet::parse(left, Ecosystem::Generic)
         .unwrap()
-        .intersects(Ecosystem::Generic, &RangeSet::parse(right, Ecosystem::Generic).unwrap())
+        .intersects(&RangeSet::parse(right, Ecosystem::Generic).unwrap())
         .unwrap()
 }
 
@@ -73,10 +73,7 @@ fn test_intersect_respects_not_equals_on_a_point_overlap() {
 // ====================================================================
 
 fn contains(range: &str, version: &str) -> bool {
-    RangeSet::parse(range, Ecosystem::Generic)
-        .unwrap()
-        .contains(Ecosystem::Generic, version)
-        .unwrap()
+    RangeSet::parse(range, Ecosystem::Generic).unwrap().contains(version).unwrap()
 }
 
 #[test]
@@ -127,11 +124,13 @@ fn test_range_increment_overflow_is_an_error() {
 #[test]
 fn test_npm_prerelease_lower_bound_and_admission() {
     let range = crate::ranges::RangeSet::parse("^1.2.3-beta.1", Ecosystem::Npm).unwrap();
-    assert!(range.contains(Ecosystem::Npm, "1.2.3-beta.1").unwrap());
-    assert!(!range.contains(Ecosystem::Npm, "1.2.4-beta.1").unwrap());
+    assert!(range.contains("1.2.3-beta.1").unwrap());
+    assert!(!range.contains("1.2.4-beta.1").unwrap());
     let range = crate::ranges::RangeSet::parse(">=1.0.0", Ecosystem::Npm).unwrap();
-    assert!(!range.contains(Ecosystem::Npm, "1.1.0-alpha").unwrap());
-    assert!(range.contains_bounds(Ecosystem::Npm, "1.1.0-alpha").unwrap());
+    assert!(!range.contains("1.1.0-alpha").unwrap());
+    assert!(
+        RangeSet::parse(">=1.0.0", Ecosystem::Semver).unwrap().contains("1.1.0-alpha").unwrap()
+    );
 }
 
 // ====================================================================
@@ -141,7 +140,7 @@ fn test_npm_prerelease_lower_bound_and_admission() {
 fn contains_in(ecosystem: Ecosystem, range: &str, version: &str) -> bool {
     RangeSet::parse(range, ecosystem)
         .unwrap_or_else(|error| panic!("{range:?}: {error}"))
-        .contains(ecosystem, version)
+        .contains(version)
         .unwrap()
 }
 
@@ -304,4 +303,29 @@ fn test_operator_inside_a_comparator_version_is_an_error() {
             "{input:?} must not be read as a version"
         );
     }
+}
+
+#[test]
+fn test_compiled_semver_intersection_witnesses() {
+    for (left, right, expected) in [
+        (">1.0.0-alpha", "<1.0.0-alpha.0", false),
+        (">1.0.0", "<1.0.1", true),
+        ("<0.0.0-0", "*", false),
+        (">1.0.0,!=1.0.1-0", "<1.0.1-0.0", false),
+        (">18446744073709551615.18446744073709551615.18446744073709551615", "*", false),
+    ] {
+        let a = RangeSet::parse(left, Ecosystem::Semver).unwrap();
+        let b = RangeSet::parse(right, Ecosystem::Semver).unwrap();
+        assert_eq!(a.intersects(&b).unwrap(), expected);
+        assert_eq!(b.intersects(&a).unwrap(), expected);
+    }
+}
+
+#[test]
+fn test_hackage_successors() {
+    let parse = |s| RangeSet::parse(s, Ecosystem::Hackage).unwrap();
+    assert!(!parse(">1").intersects(&parse("<1.0")).unwrap());
+    assert!(!parse(">1,!=1.0").intersects(&parse("<1.0.0")).unwrap());
+    assert!(parse(">1").intersects(&parse("<=1.0")).unwrap());
+    assert!(!parse("<0").intersects(&parse("*")).unwrap());
 }

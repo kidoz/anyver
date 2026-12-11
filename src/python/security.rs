@@ -4,13 +4,10 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use crate::parser::Ecosystem;
-use crate::ranges::RangeSet;
 use crate::security::{
-    OsvEvent, Purl, Vers, osv_ecosystem as resolve_osv_ecosystem, osv_range_windows,
-    validate_purl_type,
+    MAX_OSV_BYTES, MAX_OSV_FIELD, MAX_OSV_ITEMS, OsvEvent, OsvRange, OsvRecord, Purl, Vers,
+    osv_ecosystem as resolve_osv_ecosystem, validate_purl_type,
 };
-use crate::strategies::{compare_for_ecosystem, parse_for_ecosystem};
-use std::cmp::Ordering;
 
 use super::conv::{eco_from_str, value_error};
 
@@ -89,97 +86,102 @@ pub(crate) fn osv_affected(
     affected: &Bound<'_, PyDict>,
     ecosystem: Option<&str>,
 ) -> PyResult<bool> {
-    // The package ecosystem is only needed when something has to be compared
-    // with it, so an unknown name does not fail a record whose ranges are all
-    // `SEMVER` or `GIT`, or whose `versions` match exactly.
-    let explicit = match ecosystem {
-        Some(s) => Some(eco_from_str(s)?),
-        None => None,
-    };
-    let name = if explicit.is_none() { package_ecosystem(affected)? } else { None };
-    let resolve = || -> PyResult<Ecosystem> {
-        match (explicit, name.as_deref()) {
-            (Some(eco), _) => Ok(eco),
-            (None, Some(name)) => resolve_osv_ecosystem(name).map_err(value_error),
-            (None, None) => Ok(Ecosystem::Generic),
+    let mut budget = Budget::default();
+    budget.field(version)?;
+    if let Some(name) = ecosystem {
+        budget.field(name)?;
+    }
+    let explicit = ecosystem.map(eco_from_str).transpose()?;
+    let mut record = OsvRecord::default();
+    if explicit.is_none() {
+        record.package = package_ecosystem(affected, &mut budget)?;
+    }
+    if let Some(obj) = affected.get_item("versions")? {
+        let versions = obj.cast::<PyList>()?;
+        budget.items(versions.len())?;
+        for entry in versions {
+            record.versions.push(budget.string(&entry)?);
         }
-    };
-
-    if let Some(ranges_obj) = affected.get_item("ranges")? {
-        let ranges = ranges_obj.cast::<PyList>()?;
+    }
+    if let Some(obj) = affected.get_item("ranges")? {
+        let ranges = obj.cast::<PyList>()?;
+        budget.items(ranges.len())?;
         for item in ranges {
             let range = item.cast::<PyDict>()?;
-            let range_type =
-                range.get_item("type")?.map(|kind| kind.extract::<String>()).transpose()?;
-            let is_type = |expected: &str| {
-                range_type.as_deref().is_some_and(|kind| kind.eq_ignore_ascii_case(expected))
-            };
-            // `GIT` ranges carry commit hashes where versions would go;
-            // comparing them as versions is meaningless (and errors out on
-            // strict ecosystems).
-            if is_type("git") {
+            let kind =
+                range.get_item("type")?.map(|v| budget.string(&v)).transpose()?.unwrap_or_default();
+            if kind.eq_ignore_ascii_case("git") {
                 continue;
             }
-            let range_eco = if is_type("semver") { Ecosystem::Semver } else { resolve()? };
-            let windows = osv_range_windows(range_eco, &osv_events(range)?).map_err(value_error)?;
-            let affected_windows = RangeSet { branches: windows };
-            if affected_windows.contains_bounds(range_eco, version).map_err(value_error)? {
-                return Ok(true);
-            }
+            record.ranges.push(OsvRange {
+                semver: kind.eq_ignore_ascii_case("semver"),
+                events: osv_events(range, &mut budget)?,
+            });
         }
     }
+    affected.py().detach(|| record.affected(version, explicit)).map_err(value_error)
+}
 
-    if let Some(versions_obj) = affected.get_item("versions")? {
-        let versions = versions_obj.cast::<PyList>()?;
-        let mut listed = Vec::with_capacity(versions.len());
-        for item in versions {
-            let entry: String = item.extract()?;
-            if entry == version {
-                return Ok(true);
-            }
-            listed.push(entry);
+/// Bound aggregate work before allocating Rust copies of Python lists/strings.
+#[derive(Default)]
+struct Budget {
+    items: usize,
+    bytes: usize,
+}
+
+impl Budget {
+    fn items(&mut self, count: usize) -> PyResult<()> {
+        self.items = self.items.saturating_add(count);
+        if self.items > MAX_OSV_ITEMS {
+            return Err(value_error("OSV record exceeds 65536 entries"));
         }
-        // Another spelling of the same release (`1.2.3.0` for NuGet's `1.2.3`)
-        // names the same version, so compare through the ecosystem as ranges
-        // do. Without a known ecosystem, or for an entry it cannot parse, only
-        // the exact spelling above applies.
-        if let Some(eco) = resolve().ok()
-            && let Ok(target) = parse_for_ecosystem(eco, version)
-        {
-            for entry in listed {
-                if parse_for_ecosystem(eco, &entry).is_ok_and(|parsed| {
-                    compare_for_ecosystem(eco, &target, &parsed) == Ordering::Equal
-                }) {
-                    return Ok(true);
-                }
-            }
-        }
+        Ok(())
     }
 
-    Ok(false)
+    fn field(&mut self, value: &str) -> PyResult<()> {
+        if value.len() > MAX_OSV_FIELD {
+            return Err(value_error("OSV field exceeds 4096 bytes"));
+        }
+        self.bytes += value.len();
+        if self.bytes > MAX_OSV_BYTES {
+            return Err(value_error("OSV record exceeds 4 MiB"));
+        }
+        Ok(())
+    }
+
+    fn string(&mut self, obj: &Bound<'_, PyAny>) -> PyResult<String> {
+        let value = obj.extract::<&str>()?;
+        self.field(value)?;
+        Ok(value.to_owned())
+    }
 }
 
 /// The `affected.package.ecosystem` value of an OSV record, when it has one.
-fn package_ecosystem(affected: &Bound<'_, PyDict>) -> PyResult<Option<String>> {
+fn package_ecosystem(
+    affected: &Bound<'_, PyDict>,
+    budget: &mut Budget,
+) -> PyResult<Option<String>> {
     let Some(package) = affected.get_item("package")? else {
         return Ok(None);
     };
     let package = package.cast::<PyDict>()?;
     match package.get_item("ecosystem")? {
-        Some(value) => Ok(Some(value.extract()?)),
+        Some(value) => Ok(Some(budget.string(&value)?)),
         None => Ok(None),
     }
 }
 
 /// Read the `events` list of one OSV range.
-fn osv_events(range: &Bound<'_, PyDict>) -> PyResult<Vec<OsvEvent>> {
+fn osv_events(range: &Bound<'_, PyDict>, budget: &mut Budget) -> PyResult<Vec<OsvEvent>> {
     let Some(events_obj) = range.get_item("events")? else {
         return Ok(Vec::new());
     };
     let events = events_obj.cast::<PyList>()?;
+    budget.items(events.len())?;
     let mut out = Vec::with_capacity(events.len());
     for item in events {
         let event = item.cast::<PyDict>()?;
+        let start = out.len();
         for (key, build) in [
             ("limit", OsvEvent::Limit as fn(String) -> OsvEvent),
             ("introduced", OsvEvent::Introduced),
@@ -187,7 +189,10 @@ fn osv_events(range: &Bound<'_, PyDict>) -> PyResult<Vec<OsvEvent>> {
             ("last_affected", OsvEvent::LastAffected),
         ] {
             if let Some(value) = event.get_item(key)? {
-                out.push(build(value.extract()?));
+                if out.len() > start {
+                    budget.items(1)?;
+                }
+                out.push(build(budget.string(&value)?));
             }
         }
     }

@@ -25,8 +25,10 @@ fn assert_chain(chain: &[&str], eco: &str) {
     }
 }
 
+mod android;
 mod autodetect;
 mod basics;
+mod bitnami;
 mod constraints;
 mod datasets_native;
 mod datasets_semver_family;

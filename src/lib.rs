@@ -46,8 +46,8 @@ pub mod __bench {
         crate::strategies::parse_for_ecosystem(eco.0, input).map(Parsed)
     }
 
-    pub fn compare(eco: EcoHandle, a: &Parsed, b: &Parsed) -> i32 {
-        match crate::strategies::compare_for_ecosystem(eco.0, &a.0, &b.0) {
+    pub fn compare(_eco: EcoHandle, a: &Parsed, b: &Parsed) -> i32 {
+        match a.0.compare(&b.0) {
             Ordering::Less => -1,
             Ordering::Equal => 0,
             Ordering::Greater => 1,

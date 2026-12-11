@@ -20,7 +20,7 @@ fn test_normalized_strips_trailing_release_alias() {
 fn gen_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     let pa = parse_for_ecosystem(Ecosystem::Generic, a).unwrap();
     let pb = parse_for_ecosystem(Ecosystem::Generic, b).unwrap();
-    compare_for_ecosystem(Ecosystem::Generic, &pa, &pb)
+    pa.compare(&pb)
 }
 
 #[test]
@@ -35,11 +35,11 @@ fn test_generic_ga_equals_release() {
 fn test_maven_final_below_sp() {
     let pa = parse_for_ecosystem(Ecosystem::Maven, "1.0-final").unwrap();
     let pb = parse_for_ecosystem(Ecosystem::Maven, "1.0-sp-1").unwrap();
-    assert_eq!(compare_for_ecosystem(Ecosystem::Maven, &pa, &pb), std::cmp::Ordering::Less);
+    assert_eq!(pa.compare(&pb), std::cmp::Ordering::Less);
 }
 #[test]
 fn test_maven_snapshot_below_final() {
     let pa = parse_for_ecosystem(Ecosystem::Maven, "1.0-SNAPSHOT").unwrap();
     let pb = parse_for_ecosystem(Ecosystem::Maven, "1.0-final").unwrap();
-    assert_eq!(compare_for_ecosystem(Ecosystem::Maven, &pa, &pb), std::cmp::Ordering::Less);
+    assert_eq!(pa.compare(&pb), std::cmp::Ordering::Less);
 }

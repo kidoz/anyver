@@ -77,6 +77,7 @@ class Version:
     def __reduce__(self) -> tuple[Any, tuple[str, str]]: ...
 
     # --- Methods ---
+    def number_at(self, index: int) -> int: ...
     def segments(self) -> tuple[int | str, ...]: ...
     def release(self) -> tuple[int, ...]: ...
     def compare(self, other: VersionLike, ecosystem: str | None = ...) -> int: ...
@@ -125,6 +126,18 @@ def eq(a: str, b: str, ecosystem: str = "generic") -> bool: ...
 def ne(a: str, b: str, ecosystem: str = "generic") -> bool: ...
 
 # --- Constraint matching ---
+
+class VersionRange:
+    """A reusable range with all bounds validated at construction."""
+
+    def __init__(self, range: str, ecosystem: str = "generic") -> None: ...
+    @property
+    def ecosystem(self) -> str: ...
+    def contains(self, version: str) -> bool: ...
+    def __contains__(self, version: str) -> bool: ...
+    def intersects(self, other: VersionRange) -> bool:
+        """Check for overlap. Different ecosystems raise ValueError."""
+
 def satisfies(version: str, constraint: str, ecosystem: str = "generic") -> bool:
     """Check whether `version` satisfies `constraint`.
 
@@ -164,7 +177,15 @@ def build_purl(
     `ValueError` for a missing name or a type that is not a purl type.
     """
 
-def purl_ecosystem(purl: str) -> str | None: ...
+def purl_ecosystem(purl: str) -> str | None:
+    """The anyver ecosystem that orders a purl's versions, or `None`.
+
+    A type that anyver serves with one of its modes resolves to it:
+    `pkg:hackage/…` to `hackage`, `pkg:alpm/…` to `arch`, `pkg:opam/…` to
+    `debian`, `pkg:vscode-extension/…` to `semver`, `pkg:cocoapods/…` and
+    `pkg:otp/…` to `generic`, and `pkg:bitnami/…` to `bitnami`.
+    """
+
 def build_vers(ecosystem: str, range: str) -> str:
     """Build a canonical `vers:` range string.
 
@@ -186,6 +207,12 @@ def osv_ecosystem(name: str) -> str:
     """Map an OSV ecosystem name (`Debian:11`, `PyPI`, `Go`) to the anyver
     ecosystem that orders its versions. Raises `ValueError` for a name anyver
     does not recognise.
+
+    A layered ecosystem resolves through the one it names, as a hardened
+    rebuild orders its versions like the distro it is built on:
+    `TuxCare:Ubuntu:18.04` to `debian`, `Root:Alpine:3.21` to `alpine`,
+    `Root:PyPI` to `pep440`. A layered name without a nested ecosystem
+    (`TuxCare`) raises `ValueError`.
     """
 
 def osv_affected(version: str, affected: dict[str, Any], ecosystem: str | None = None) -> bool:
@@ -199,6 +226,11 @@ def osv_affected(version: str, affected: dict[str, Any], ecosystem: str | None =
     `affected["package"]["ecosystem"]`, including OSV's release suffix
     (`Debian:11`). An ecosystem anyver does not recognise raises `ValueError`;
     pass `ecosystem="generic"` to compare with the generic comparator instead.
+
+    Android versions are `<branch>:<security patch level>` (`15:2026-06-01`),
+    and an event written without a branch (`:0` → `:2026-08-05`) covers every
+    branch. A Bitnami record is matched against the application version of an
+    image tag (`6.4.3-debian-12-r10` is 6.4.3).
     """
 
 # --- Version bumping ---

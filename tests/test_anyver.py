@@ -1,5 +1,7 @@
 """Comprehensive test suite for anyver library."""
 
+from itertools import product
+
 import pytest
 
 import anyver
@@ -1375,6 +1377,20 @@ class TestSecurityInterop:
         assert anyver.vers_contains(vers, "1.5.0")
         assert not anyver.vers_contains(vers, "2.0.0")
 
+    def test_purl_types_that_reuse_another_order(self):
+        for package_type, ecosystem in [
+            ("hackage", "hackage"),
+            ("alpm", "arch"),
+            ("opam", "debian"),
+            ("vscode-extension", "semver"),
+            ("cocoapods", "generic"),
+            ("otp", "generic"),
+            ("bitnami", "bitnami"),
+        ]:
+            assert anyver.purl_ecosystem(f"pkg:{package_type}/name@1.2.3") == ecosystem
+        # Versions that are commits have no order to offer.
+        assert anyver.purl_ecosystem("pkg:github/owner/name@1.2.3") is None
+
     def test_osv_affected_events(self):
         affected = {
             "package": {"ecosystem": "npm", "name": "demo"},
@@ -1506,7 +1522,7 @@ class TestOsvAffected:
         """A heuristic comparator is never chosen silently: an unrecognised
         ecosystem is an error until the caller asks for `generic`."""
         affected = {
-            "package": {"ecosystem": "GitHub Actions", "name": "demo"},
+            "package": {"ecosystem": "OSS-Fuzz", "name": "demo"},
             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.0"}]}],
         }
         with pytest.raises(ValueError, match="unsupported OSV ecosystem"):
@@ -1518,14 +1534,14 @@ class TestOsvAffected:
         """`SEMVER` and `GIT` ranges and exact `versions` matches never need the
         package ecosystem."""
         record = {
-            "package": {"ecosystem": "GitHub Actions", "name": "demo"},
+            "package": {"ecosystem": "OSS-Fuzz", "name": "demo"},
             "ranges": [{"type": "GIT", "events": [{"introduced": "abc123"}]}],
             "versions": ["abc123"],
         }
         assert anyver.osv_affected("abc123", record)
         assert not anyver.osv_affected("def456", record)
         semver_only = {
-            "package": {"ecosystem": "Android", "name": "demo"},
+            "package": {"ecosystem": "OSS-Fuzz", "name": "demo"},
             "ranges": [{"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "2.0.0"}]}],
         }
         assert anyver.osv_affected("1.5.0", semver_only)
@@ -1537,7 +1553,144 @@ class TestOsvAffected:
         assert anyver.osv_ecosystem("Go") == "semver"
         assert anyver.osv_ecosystem("Haskell Hackage") == "hackage"
         with pytest.raises(ValueError, match="ecosystem='generic'"):
-            anyver.osv_ecosystem("Android")
+            anyver.osv_ecosystem("OSS-Fuzz")
+
+    def test_osv_ecosystem_resolves_nested_names(self):
+        """A layered ecosystem orders versions like the one it is built on."""
+        assert anyver.osv_ecosystem("Root:PyPI") == "pep440"
+        assert anyver.osv_ecosystem("Echo:Maven") == "maven"
+        assert anyver.osv_ecosystem("Red Hat Lightwell:NuGet") == "nuget"
+        assert anyver.osv_ecosystem("Raspberry Pi OS:12") == "debian"
+        assert anyver.osv_ecosystem("CentOS:6") == "rpm"
+        assert anyver.osv_ecosystem("TuxCare:CentOS-Stream:8") == "rpm"
+        assert anyver.osv_ecosystem("TuxCare:RHEL:7") == "rpm"
+        assert anyver.osv_ecosystem("TuxCare:npm") == "npm"
+        assert anyver.osv_ecosystem("Root:Ubuntu:22.04") == "debian"
+        assert anyver.osv_ecosystem("BellSoft Hardened Containers:stream") == "alpine"
+        assert anyver.osv_ecosystem("opam") == "debian"
+        assert anyver.osv_ecosystem("GHC") == "hackage"
+        assert anyver.osv_ecosystem("Kubernetes") == "semver"
+        assert anyver.osv_ecosystem("VSCode") == "semver"
+        assert anyver.osv_ecosystem("GitHub Actions") == "generic"
+        assert anyver.osv_ecosystem("Linux") == "generic"
+        assert anyver.osv_ecosystem("Android") == "android"
+        assert anyver.osv_ecosystem("Bitnami") == "bitnami"
+        # Without the ecosystem it is built on there is nothing to order by.
+        for name in ("TuxCare", "Root", "Docker Hardened Images", "TuxCare:NoSuchDistro:1"):
+            with pytest.raises(ValueError, match="unsupported OSV ecosystem"):
+                anyver.osv_ecosystem(name)
+
+    def test_hardened_rebuilds_order_versions_like_their_distro(self):
+        """Version strings as the records write them: a vulnerable release and
+        the rebuild that fixes it."""
+        records = [
+            ("TuxCare:Ubuntu:16.04", "1.0.2g-1ubuntu4.21", "1.0.2g-1ubuntu4.21+tuxcare.els2"),
+            (
+                "TuxCare:CentOS:8.4",
+                "1:1.1.1g-15.el8.4.tuxcare.els1",
+                "1:1.1.1g-15.el8.4.tuxcare.els2",
+            ),
+            (
+                "TuxCare:OracleLinux:6",
+                "1.0.1e-60.0.1.el6.cloudlinux.ol.els",
+                "1.0.1e-62.el6.cloudlinux.els6",
+            ),
+            ("Azure Linux:3", "1.1.1k-28", "1.1.1k-29"),
+            ("Root:Alpine:3.17", "3.0.19-r00077", "3.0.19-r00079"),
+            ("Root:Debian:11", "1.1.1w-0+deb11u8.aikido.4", "1.1.1w-0+deb11u8.aikido.5"),
+            ("Echo", "3.5.0+e2", "3.5.0+e3"),
+            ("Docker Hardened Images:Alpine:3.23", "3.5.7-r0", "3.5.9-r2"),
+            ("Docker Hardened Images:Debian:13", "3.5.7-1~deb13u2+dhi0", "3.5.7-1~deb13u3+dhi0"),
+            ("CleanStart", "1.1.1a-r0", "1.1.1j-r0"),
+            ("BellSoft Hardened Containers:23", "3.0.10-r0", "3.0.12-r5"),
+        ]
+        for ecosystem, vulnerable, fixed in records:
+            affected = {
+                "package": {"ecosystem": ecosystem, "name": "demo"},
+                "ranges": [
+                    {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": fixed}]}
+                ],
+            }
+            assert anyver.osv_affected(vulnerable, affected), ecosystem
+            assert not anyver.osv_affected(fixed, affected), ecosystem
+
+    def test_debian_rebuild_suffix_is_why_generic_is_not_enough(self):
+        """The generic order drops everything after `+` and calls a vulnerable
+        release fixed, so these records must use the Debian order."""
+        affected = {
+            "package": {"ecosystem": "Echo", "name": "demo"},
+            "ranges": [
+                {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.5.0+e3"}]}
+            ],
+        }
+        assert anyver.osv_affected("3.5.0+e2", affected)
+        assert not anyver.osv_affected("3.5.0+e2", affected, ecosystem="generic")
+
+    def test_github_actions_versions_are_tags(self):
+        affected = {
+            "package": {"ecosystem": "GitHub Actions", "name": "owner/repo"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "41"}]}],
+        }
+        assert anyver.osv_affected("40", affected)
+        assert not anyver.osv_affected("41", affected)
+
+    def test_linux_kernel_tags_match_without_the_v_prefix(self):
+        affected = {
+            "package": {"ecosystem": "Linux", "name": "Kernel"},
+            "ranges": [
+                {"type": "ECOSYSTEM", "events": [{"introduced": "v6.1.75"}, {"fixed": "v6.1.76"}]}
+            ],
+        }
+        assert anyver.osv_affected("6.1.75", affected)
+        assert anyver.osv_affected("v6.1.75", affected)
+        assert not anyver.osv_affected("v6.1.76", affected)
+
+    def test_android_versions_are_branch_and_patch_level(self):
+        """`<branch>:<security patch level>`. Another branch stays outside the
+        window whatever its patch level."""
+        affected = {
+            "package": {"ecosystem": "Android", "name": "platform/frameworks/base"},
+            "versions": ["15"],
+            "ranges": [
+                {
+                    "type": "ECOSYSTEM",
+                    "events": [{"introduced": "15:0"}, {"fixed": "15:2026-06-01"}],
+                }
+            ],
+        }
+        assert anyver.osv_affected("15:2026-05-01", affected)
+        assert not anyver.osv_affected("15:2026-06-01", affected)
+        assert not anyver.osv_affected("16:2026-05-01", affected)
+        assert not anyver.osv_affected("16-qpr2:2026-05-01", affected)
+        assert not anyver.osv_affected("17-next:2026-05-01", affected)
+
+    def test_android_kernel_entry_covers_every_branch(self):
+        """Kernel entries are written without a branch: every branch is affected
+        below the fixing patch level."""
+        kernel = {
+            "package": {"ecosystem": "Android", "name": "platform/kernel-6.6"},
+            "versions": ["Kernel"],
+            "ranges": [
+                {"type": "ECOSYSTEM", "events": [{"introduced": ":0"}, {"fixed": ":2026-08-05"}]}
+            ],
+        }
+        assert anyver.osv_affected("16:2026-07-01", kernel)
+        assert anyver.osv_affected("16-qpr2:2026-05-01", kernel)
+        assert not anyver.osv_affected("16:2026-08-05", kernel)
+        assert not anyver.osv_affected("16-qpr2:2026-11-01", kernel)
+
+    def test_bitnami_record_matches_the_application_version(self):
+        """A Bitnami record describes the application's version; an image tag
+        carries it ahead of the base image and rebuild counter."""
+        affected = {
+            "package": {"ecosystem": "Bitnami", "name": "wordpress"},
+            "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "6.4.3"}]}],
+        }
+        assert anyver.osv_affected("6.4.2-debian-12-r5", affected)
+        assert not anyver.osv_affected("6.4.3-debian-12-r10", affected)
+        assert not anyver.osv_affected("7.0.0-debian-12-r0", affected)
+        # An explicit ecosystem compares the string as written.
+        assert anyver.osv_affected("6.4.3-debian-12-r10", affected, ecosystem="generic")
 
     def test_go_records_compare_without_the_v_prefix(self):
         affected = {
@@ -1698,6 +1851,107 @@ class TestNewEcosystems:
     @pytest.mark.parametrize("ecosystem", ["dart", "julia", "helm"])
     def test_semver_new_ecosystem_modes(self, ecosystem):
         assert anyver.compare("1.0.0", "1.0.1", ecosystem=ecosystem) == -1
+
+
+# ============================================================================
+# Android security bulletins name a version as `<branch>:<security patch
+# level>` (see src/strategies/android.rs).
+# ============================================================================
+
+
+class TestAndroidVersions:
+    def test_patch_level_orders_within_a_branch(self):
+        versions = ["15:2026-11-01", "15:0", "15:2026-01-01", "15:2026-06-01"]
+        assert anyver.sort_versions(versions, ecosystem="android") == [
+            "15:0",
+            "15:2026-01-01",
+            "15:2026-06-01",
+            "15:2026-11-01",
+        ]
+
+    def test_bare_branch_starts_its_line(self):
+        start = anyver.Version("15:0", ecosystem="android")
+        assert anyver.Version("15", ecosystem="android") == start
+        assert start < anyver.Version("15:2026-06-01", ecosystem="android")
+
+    def test_colon_is_not_an_epoch(self):
+        assert anyver.compare("16-qpr2:2026-06-01", "1:2026-11-01", ecosystem="android") > 0
+        assert anyver.compare("12L", "12", ecosystem="android") > 0
+        assert anyver.compare("12l", "12L:0", ecosystem="android") == 0
+
+    @pytest.mark.parametrize("version", ["", ":", "15:", "15:June", "15:2026-06-01:x"])
+    def test_malformed_versions_are_rejected(self, version):
+        with pytest.raises(ValueError):
+            anyver.Version(version, ecosystem="android")
+
+    def test_sort_key_matches_comparison(self):
+        versions = ["15", "15:0", "14:2026-11-01", "16-qpr2:0", "12L", "17-next:2026-06-01", ":0"]
+        for a, b in product(versions, repeat=2):
+            va = anyver.Version(a, ecosystem="android")
+            vb = anyver.Version(b, ecosystem="android")
+            assert (va.sort_key() < vb.sort_key()) == (va < vb), (a, b)
+            assert (va.sort_key() == vb.sort_key()) == (va == vb), (a, b)
+
+
+# ============================================================================
+# A Bitnami image tag is the application's version followed by the base image
+# and rebuild counter (see src/strategies/bitnami.rs).
+# ============================================================================
+
+
+class TestBitnamiTags:
+    def test_rebuild_ranks_above_the_release(self):
+        tags = ["6.4.3-debian-12-r10", "6.4.2", "6.4.4-debian-12-r0", "6.4.3-debian-12-r0"]
+        assert anyver.sort_versions(tags, ecosystem="bitnami") == [
+            "6.4.2",
+            "6.4.3-debian-12-r0",
+            "6.4.3-debian-12-r10",
+            "6.4.4-debian-12-r0",
+        ]
+
+    def test_bare_version_is_the_release_before_any_rebuild(self):
+        assert anyver.compare("6.4.3", "6.4.3-debian-12-r0", ecosystem="bitnami") == 0
+        assert anyver.compare("6.4.3", "6.4.3-debian-12-r10", ecosystem="bitnami") == -1
+
+    @pytest.mark.parametrize(
+        "tag",
+        ["6.4.3-debian-12-r10", "6.4.3-debian-11-r3", "6.4.3-ol-7-r0", "6.4.3-alpine-3.18-r2"],
+    )
+    def test_base_image_is_not_part_of_the_version(self, tag):
+        bare = f"6.4.3-r{tag.rsplit('-r', 1)[1]}"
+        assert anyver.compare(tag, bare, ecosystem="bitnami") == 0
+
+    def test_segments_keep_the_application_numbers(self):
+        tag = anyver.Version("6.4.3-debian-12-r10", ecosystem="bitnami")
+        assert tag.release() == (6, 4, 3)
+        assert not tag.is_prerelease
+
+    def test_suffixes_of_the_application_version_are_kept(self):
+        assert anyver.compare("1.0.0-rc-2", "1.0.0", ecosystem="bitnami") == -1
+        assert anyver.compare("10.1.5-jdk17-debian-11-r0", "10.1.5-jdk17", ecosystem="bitnami") == 0
+
+    @pytest.mark.parametrize("tag", ["", " ", "-r5"])
+    def test_malformed_tags_are_rejected(self, tag):
+        with pytest.raises(ValueError):
+            anyver.Version(tag, ecosystem="bitnami")
+
+    def test_sort_key_matches_comparison(self):
+        tags = ["6.4.2", "6.4.3", "6.4.3-r10", "6.4.3-debian-12-r10", "1.0.0-rc-2", "latest"]
+        for a, b in product(tags, repeat=2):
+            va = anyver.Version(a, ecosystem="bitnami")
+            vb = anyver.Version(b, ecosystem="bitnami")
+            assert (va.sort_key() < vb.sort_key()) == (va < vb), (a, b)
+            assert (va.sort_key() == vb.sort_key()) == (va == vb), (a, b)
+
+    def test_osv_window_bounds_are_application_versions(self):
+        affected = {
+            "package": {"ecosystem": "Bitnami", "name": "wordpress"},
+            "ranges": [
+                {"type": "ECOSYSTEM", "events": [{"introduced": "6.0.0"}, {"fixed": "6.4.3"}]}
+            ],
+        }
+        assert anyver.osv_affected("6.4.2-debian-12-r5", affected)
+        assert not anyver.osv_affected("6.4.3-debian-12-r0", affected)
 
 
 # ============================================================================

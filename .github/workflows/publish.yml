@@ -13,15 +13,24 @@ jobs:
     name: Build sdist
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - run: pip install 'maturin>=1.16,<2.0'
+      - run: python -m pip install 'maturin==1.16.0'
+      - run: cargo metadata --locked --format-version 1 > /dev/null
       - run: maturin sdist --out dist
-      - uses: actions/upload-artifact@v4
+      - name: Verify the source distribution builds with the committed lockfile
+        run: |
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/anyver-*/
+          maturin build --locked --release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-sdist
+          if-no-files-found: error
           path: dist/*.tar.gz
 
   build-wheels:
@@ -35,18 +44,18 @@ jobs:
           - os: ubuntu-latest
             target: x86_64
             manylinux: auto
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             target: aarch64
             manylinux: auto
           # musllinux (Alpine / musl libc)
           - os: ubuntu-latest
             target: x86_64
             manylinux: musllinux_1_2
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             target: aarch64
             manylinux: musllinux_1_2
           # macOS
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64
             manylinux: auto
           - os: macos-latest
@@ -57,27 +66,43 @@ jobs:
             target: x64
             manylinux: auto
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Build wheels
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           target: ${{ matrix.target }}
           # abi3 → a single stable-ABI wheel per platform covers Python
           # 3.11, 3.12, 3.13, 3.14, 3.15+; no per-interpreter scan needed.
-          args: --release --out dist
+          maturin-version: v1.16.0
+          args: --locked --release --out dist
           manylinux: ${{ matrix.manylinux }}
-      - uses: actions/upload-artifact@v4
+      - name: Smoke-test the native wheel
+        if: matrix.manylinux != 'musllinux_1_2'
+        run: |
+          python -m pip install --no-index --no-deps --find-links dist anyver
+          python -I .github/smoke_wheel.py
+      - name: Smoke-test the musllinux wheel on Alpine
+        if: matrix.manylinux == 'musllinux_1_2'
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/.github/smoke_wheel.py:/smoke.py:ro" \
+            python:3.12-alpine@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7 \
+            sh -ec 'python -m pip install --no-index --no-deps --find-links /dist anyver && python -I /smoke.py'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.manylinux }}
+          if-no-files-found: error
           path: dist/*.whl
 
   publish:
     name: Publish to PyPI
     needs: [build-sdist, build-wheels]
     runs-on: ubuntu-latest
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
     environment: pypi
     permissions:
       id-token: write

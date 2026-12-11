@@ -6,7 +6,6 @@ use pyo3::prelude::*;
 use crate::parser::Ecosystem;
 use crate::strategies::ParsedRepr;
 
-use super::compare::collection_max;
 use super::conv::{extract_raw, resolve_eco, value_error};
 use super::pyversion::PyVersion;
 
@@ -50,10 +49,12 @@ pub(crate) fn latest_stable<'py>(
     let mut stable = Vec::new();
     for obj in versions {
         if let Some(repr) = stable_candidate(&obj, eco)? {
-            stable.push((repr, obj));
+            stable.push((repr.ordered(), obj));
         }
     }
-    collection_max(eco, stable)
+    stable
+        .into_iter()
+        .max_by(|a, b| a.0.compare(&b.0))
         .map(|(_, obj)| obj)
         .ok_or_else(|| value_error("no stable versions found"))
 }

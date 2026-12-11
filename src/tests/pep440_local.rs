@@ -7,7 +7,7 @@ use super::*;
 fn pep440_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     let pa = parse_for_ecosystem(Ecosystem::Pep440, a).unwrap();
     let pb = parse_for_ecosystem(Ecosystem::Pep440, b).unwrap();
-    compare_for_ecosystem(Ecosystem::Pep440, &pa, &pb)
+    pa.compare(&pb)
 }
 
 #[test]
