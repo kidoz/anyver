@@ -40,6 +40,9 @@ jobs:
       - run: |
           python -m venv .venv
           source .venv/bin/activate
+          # The runner's venv ships an older pip with known advisories; audit
+          # only the tool versions this job installs.
+          python -m pip install --upgrade pip
           python -m pip install 'pip-audit==2.10.1' 'maturin==1.16.0' 'pytest>=9.2.0' 'ruff>=0.17.7'
           pip-audit --local
 
