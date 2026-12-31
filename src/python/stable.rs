@@ -1,35 +1,81 @@
-//! Stability-aware selectors: filtering out pre-releases (`stable_versions`)
-//! and picking the newest stable release (`latest_stable`).
-
-use pyo3::prelude::*;
-
+//! Streaming selection with the same tie rules as a stable sort.
+use super::conv::{Input, requested_ecosystem, value_error};
 use crate::parser::Ecosystem;
-use crate::strategies::ParsedRepr;
+use crate::strategies::{OrderedVersion, ParsedRepr};
+use pyo3::prelude::*;
+use std::borrow::Cow;
 
-use super::conv::{extract_raw, resolve_eco, value_error};
-use super::pyversion::PyVersion;
+pub(super) enum Selection {
+    Min,
+    Max,
+    LatestStable,
+}
 
-fn stable_candidate(obj: &Bound<'_, PyAny>, eco: Ecosystem) -> PyResult<Option<ParsedRepr>> {
-    if let Ok(version) = obj.extract::<PyRef<PyVersion>>()
-        && version.eco == eco
-    {
-        return Ok((!version.is_prerelease()).then(|| version.repr.clone()));
+fn candidate<'a>(
+    obj: &'a Bound<'_, PyAny>,
+    requested: &mut Option<Ecosystem>,
+    stable_only: bool,
+) -> PyResult<Option<Cow<'a, ParsedRepr>>> {
+    let input = Input::extract(obj)?;
+    let (eco, repr) = input.parse(*requested).map_err(value_error)?;
+    *requested = Some(eco);
+    if stable_only {
+        let pre = match input {
+            Input::Version(v) if v.eco == eco => v.is_prerelease(),
+            _ => {
+                repr.release_flags(|| {
+                    let view = repr.version_view(input.raw());
+                    (view.is_prerelease, view.is_postrelease)
+                })
+                .0
+            }
+        };
+        if pre {
+            return Ok(None);
+        }
     }
-    let version = PyVersion::new(&extract_raw(obj)?, eco.as_str())?;
-    Ok((!version.is_prerelease()).then_some(version.repr))
+    Ok(Some(repr))
+}
+
+pub(super) fn select<'py>(
+    versions: &Bound<'py, PyAny>,
+    ecosystem: &str,
+    selection: Selection,
+) -> PyResult<Bound<'py, PyAny>> {
+    let mut requested = requested_ecosystem(ecosystem)?;
+    let mut best: Option<(OrderedVersion, Bound<'py, PyAny>)> = None;
+    let mut empty = true;
+    for obj in versions.try_iter()? {
+        let obj = obj?;
+        empty = false;
+        let Some(parsed) =
+            candidate(&obj, &mut requested, matches!(selection, Selection::LatestStable))?
+        else {
+            continue;
+        };
+        let next = parsed.into_owned().ordered();
+        if best.as_ref().is_none_or(|(current, _)| match selection {
+            Selection::Min => next.compare(current).is_lt(),
+            Selection::Max | Selection::LatestStable => !next.compare(current).is_lt(),
+        }) {
+            best = Some((next, obj));
+        }
+    }
+    best.map(|(_, obj)| obj).ok_or_else(|| {
+        value_error(if empty { "empty sequence" } else { "no stable versions found" })
+    })
 }
 
 #[pyfunction(signature = (versions, ecosystem = "generic"))]
 pub(crate) fn stable_versions<'py>(
-    _py: Python<'py>,
     versions: &Bound<'py, PyAny>,
     ecosystem: &str,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let versions = versions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-    let eco = resolve_eco(ecosystem, versions.first())?;
+    let mut requested = requested_ecosystem(ecosystem)?;
     let mut stable = Vec::new();
-    for obj in versions {
-        if stable_candidate(&obj, eco)?.is_some() {
+    for obj in versions.try_iter()? {
+        let obj = obj?;
+        if candidate(&obj, &mut requested, true)?.is_some() {
             stable.push(obj);
         }
     }
@@ -41,20 +87,5 @@ pub(crate) fn latest_stable<'py>(
     versions: &Bound<'py, PyAny>,
     ecosystem: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let versions = versions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-    if versions.is_empty() {
-        return Err(value_error("empty sequence"));
-    }
-    let eco = resolve_eco(ecosystem, versions.first())?;
-    let mut stable = Vec::new();
-    for obj in versions {
-        if let Some(repr) = stable_candidate(&obj, eco)? {
-            stable.push((repr.ordered(), obj));
-        }
-    }
-    stable
-        .into_iter()
-        .max_by(|a, b| a.0.compare(&b.0))
-        .map(|(_, obj)| obj)
-        .ok_or_else(|| value_error("no stable versions found"))
+    select(versions, ecosystem, Selection::LatestStable)
 }

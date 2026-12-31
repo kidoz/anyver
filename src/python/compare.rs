@@ -7,23 +7,15 @@
 use pyo3::prelude::*;
 use std::cmp::Ordering;
 
-use crate::parser::{Ecosystem, autodetect_ecosystem};
+use crate::parser::Ecosystem;
 use crate::strategies::{OrderedVersion, parse_for_ecosystem};
 
-use super::conv::{
-    eco_from_str, extract_parsed_for_ecosystem, resolve_eco, resolve_eco_for_obj, value_error,
-};
+use super::conv::{Input, requested_ecosystem, value_error};
 use super::pyversion::PyVersion;
+use super::stable::{Selection, select};
 
 pub(crate) fn compare_str_with_ecosystem(a: &str, b: &str, ecosystem: &str) -> PyResult<Ordering> {
-    let eco = if ecosystem.eq_ignore_ascii_case("auto") {
-        autodetect_ecosystem(a)
-    } else {
-        eco_from_str(ecosystem)?
-    };
-    let left = parse_for_ecosystem(eco, a).map_err(value_error)?;
-    let right = parse_for_ecosystem(eco, b).map_err(value_error)?;
-    Ok(left.compare(&right))
+    Input::Text(a).compare(Input::Text(b), requested_ecosystem(ecosystem)?).map_err(value_error)
 }
 
 #[pyfunction]
@@ -49,57 +41,66 @@ pub(crate) fn compare(
     b: &Bound<'_, PyAny>,
     ecosystem: &str,
 ) -> PyResult<i32> {
-    let eco = resolve_eco_for_obj(ecosystem, a)?;
-    let pa = extract_parsed_for_ecosystem(a, eco)?;
-    let pb = extract_parsed_for_ecosystem(b, eco)?;
-    Ok(match pa.compare(&pb) {
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-        Ordering::Greater => 1,
-    })
+    let order = Input::extract(a)?
+        .compare(Input::extract(b)?, requested_ecosystem(ecosystem)?)
+        .map_err(value_error)?;
+    Ok(order as i32)
 }
+
+const BATCH_SIZE: usize = 256;
 
 #[pyfunction(signature = (versions, ecosystem = "generic"))]
 pub(crate) fn sort_versions<'py>(
-    _py: Python<'py>,
+    py: Python<'py>,
     versions: &Bound<'py, PyAny>,
     ecosystem: &str,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let versions = versions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-    let eco = resolve_eco(ecosystem, versions.first())?;
-    let mut pairs: Vec<(OrderedVersion, Bound<'py, PyAny>)> = versions
-        .into_iter()
-        .map(|obj| {
-            let p = extract_parsed_for_ecosystem(&obj, eco)?;
-            Ok((p.ordered(), obj))
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    pairs.sort_by(|a, b| a.0.compare(&b.0));
-    Ok(pairs.into_iter().map(|(_, obj)| obj).collect())
+    let mut requested = requested_ecosystem(ecosystem)?;
+    let mut pairs: Vec<(OrderedVersion, Py<PyAny>)> = Vec::new();
+    for obj in versions.try_iter()? {
+        let obj = obj?;
+        let (eco, parsed) = Input::extract(&obj)?.parse(requested).map_err(value_error)?;
+        requested = Some(eco);
+        pairs.push((parsed.into_owned().ordered(), obj.unbind()));
+    }
+    let large = pairs.len() >= BATCH_SIZE;
+    let mut sort = || pairs.sort_by(|a, b| a.0.compare(&b.0));
+    if large {
+        py.detach(sort);
+    } else {
+        sort();
+    }
+    Ok(pairs.into_iter().map(|(_, obj)| obj.into_bound(py)).collect())
 }
 
 #[pyfunction(signature = (pairs, ecosystem = "generic"))]
 pub(crate) fn batch_compare(pairs: &Bound<'_, PyAny>, ecosystem: &str) -> PyResult<Vec<i32>> {
-    let pairs = pairs
-        .try_iter()?
-        .map(|pair| pair?.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>())
-        .collect::<PyResult<Vec<_>>>()?;
-    let is_auto = ecosystem.eq_ignore_ascii_case("auto");
-    let base_eco = if is_auto { Ecosystem::Generic } else { eco_from_str(ecosystem)? };
-
-    pairs
-        .iter()
-        .map(|(a, b)| {
-            let eco = if is_auto { resolve_eco_for_obj("auto", a)? } else { base_eco };
-            let pa = extract_parsed_for_ecosystem(a, eco)?;
-            let pb = extract_parsed_for_ecosystem(b, eco)?;
-            Ok(match pa.compare(&pb) {
-                Ordering::Less => -1,
-                Ordering::Equal => 0,
-                Ordering::Greater => 1,
-            })
-        })
-        .collect()
+    let requested = requested_ecosystem(ecosystem)?;
+    let mut pairs = pairs.try_iter()?;
+    let mut results = Vec::new();
+    loop {
+        // Keep the Python owners alive for the borrowed inputs in this chunk.
+        let owners = pairs
+            .by_ref()
+            .take(BATCH_SIZE)
+            .map(|pair| pair?.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>())
+            .collect::<PyResult<Vec<_>>>()?;
+        let inputs = owners
+            .iter()
+            .map(|(a, b)| Ok((Input::extract(a)?, Input::extract(b)?)))
+            .collect::<PyResult<Vec<_>>>()?;
+        let mut compare_chunk = || -> Result<(), String> {
+            for &(a, b) in &inputs {
+                results.push(a.compare(b, requested)? as i32);
+            }
+            Ok(())
+        };
+        if owners.len() < BATCH_SIZE {
+            compare_chunk().map_err(value_error)?;
+            return Ok(results);
+        }
+        pairs.py().detach(compare_chunk).map_err(value_error)?;
+    }
 }
 
 #[pyfunction(signature = (a, b, ecosystem = "generic"))]
@@ -142,22 +143,7 @@ pub(crate) fn max_version<'py>(
     versions: &Bound<'py, PyAny>,
     ecosystem: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let versions = versions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-    if versions.is_empty() {
-        return Err(value_error("empty sequence"));
-    }
-    let eco = resolve_eco(ecosystem, versions.first())?;
-    let parsed: Vec<(OrderedVersion, Bound<'py, PyAny>)> = versions
-        .into_iter()
-        .map(|obj| {
-            let p = extract_parsed_for_ecosystem(&obj, eco)?;
-            Ok((p.ordered(), obj))
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    // `max_by` keeps the *last* of equal elements, matching what sorting and
-    // taking the tail used to return.
-    let (_, max_obj) = parsed.into_iter().max_by(|a, b| a.0.compare(&b.0)).expect("nonempty input");
-    Ok(max_obj)
+    select(versions, ecosystem, Selection::Max)
 }
 
 #[pyfunction(signature = (versions, ecosystem = "generic"))]
@@ -165,18 +151,5 @@ pub(crate) fn min_version<'py>(
     versions: &Bound<'py, PyAny>,
     ecosystem: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let versions = versions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-    if versions.is_empty() {
-        return Err(value_error("empty sequence"));
-    }
-    let eco = resolve_eco(ecosystem, versions.first())?;
-    let parsed: Vec<(OrderedVersion, Bound<'py, PyAny>)> = versions
-        .into_iter()
-        .map(|obj| {
-            let p = extract_parsed_for_ecosystem(&obj, eco)?;
-            Ok((p.ordered(), obj))
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    let (_, min_obj) = parsed.into_iter().min_by(|a, b| a.0.compare(&b.0)).expect("nonempty input");
-    Ok(min_obj)
+    select(versions, ecosystem, Selection::Min)
 }

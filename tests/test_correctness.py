@@ -931,3 +931,66 @@ def test_bump_overflow_is_an_error(bump, template):
     assert bump(template.format(limit - 1)) == template.format(limit)
     with pytest.raises(ValueError, match="exceeds u64"):
         bump(template.format(limit))
+
+
+@pytest.mark.parametrize("s", ["1.0.devtools", "1.0.0+incompatible"])
+def test_auto_fallback_consistent_across_functions(s):
+    v = Version(s)
+    assert v.ecosystem == "generic"
+    assert anyver.compare(s, s, "auto") == anyver.compare(v, s, "auto") == 0
+    assert anyver.eq(s, s, "auto")
+    assert anyver.batch_compare([(s, v), (v, s)], "auto") == [0, 0]
+    assert anyver.sort_versions([s, v], "auto") == [s, v]
+    assert anyver.max_version(iter([s, v]), "auto") is v
+    assert anyver.min_version(iter([s, v]), "auto") is s
+    assert anyver.latest_stable(iter([s, v]), "auto") is v
+
+
+def test_abbreviated_release_bumps_stop_at_qualifier():
+    assert anyver.next_stable("1-rc.2") == "1.0.0"
+    assert anyver.bump_patch("1-rc.2") == "1.0.1"
+    assert anyver.bump_prerelease("1-rc.2", "rc") == "1.0.0-rc.3"
+    assert anyver.next_stable("1-post.9") == "1.0.0"
+
+
+@pytest.mark.parametrize("release", ["1", "1.2", "1.2.0", "1.2.0.0"])
+def test_pep440_postrelease_metadata(release):
+    a, b = [Version(f"2!{release}{suffix}+Local.1", "pep440") for suffix in ("-3", ".post3")]
+    assert a == b
+    assert a.release() == b.release() == tuple(map(int, release.split(".")))
+    assert a.segments() == b.segments()
+    assert a.epoch == b.epoch == 2
+    assert a.build == b.build == "Local.1"
+    assert a.patch == b.patch == 0
+    assert a.to_dict()["patch"] == 0
+
+
+@pytest.mark.parametrize("count", [0, 1, 255, 256, 257, 512, 777])
+def test_bulk_operations_preserve_order_and_ties(count):
+    values = [Version(f"1.{i % 7}.0") if i % 2 else f"1.{i % 7}" for i in range(count)]
+    expected = sorted(values, key=lambda x: Version(str(x)).sort_key())
+    actual = anyver.sort_versions(iter(values))
+    assert all(x is y for x, y in zip(actual, expected, strict=True))
+    assert anyver.batch_compare(zip(values, reversed(values), strict=True)) == [
+        anyver.compare(a, b) for a, b in zip(values, reversed(values), strict=True)
+    ]
+    if count:
+        assert anyver.min_version(iter(values)) is expected[0]
+        assert anyver.max_version(iter(values)) is expected[-1]
+        assert anyver.latest_stable(iter(values)) is expected[-1]
+
+
+def test_batch_iteration_propagates_late_errors():
+    def pairs():
+        for _ in range(256):
+            yield ("1.0.0", "2.0.0")
+        yield ("invalid", "1.0.0")
+
+    with pytest.raises(ValueError):
+        anyver.batch_compare(pairs(), "semver")
+
+
+def test_pep440_view_keeps_written_qualifiers_and_missing_counters():
+    assert Version("1.0alpha", "pep440").segments() == (1, 0, "alpha")
+    assert Version("1.0.rev2.dev", "pep440").segments() == (1, 0, "rev", 2, "dev")
+    assert Version("1.0rc1-2", "pep440").segments() == (1, 0, "rc", 1, "post", 2)
