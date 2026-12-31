@@ -140,6 +140,11 @@ Construction validates every branch, including branches after a wildcard.
 Intersecting compiled ranges from different ecosystems raises `ValueError`.
 SemVer intersections check for an admissible version even between adjacent
 prereleases, so `>1.0.0-alpha` and `<1.0.0-alpha.0` do not overlap.
+Intersections account for minimum versions and adjacent package revisions
+where the ecosystem defines them. Native constraints in Arch, RubyGems and
+Maven keep every original comparison. An intersection can contain a different
+spelling from either bound. For example, Arch `1.0` satisfies both `==1.0-1`
+and `==1.0-2` because it omits the package release.
 
 ## Stable Version Filtering
 
@@ -165,7 +170,9 @@ anyver.bump_major("1.2.3-alpha")    # "2.0.0"
 anyver.bump_patch("1.0.0-rc1")     # "1.0.1"
 ```
 
-The bump helpers raise `ValueError` when incrementing a component would exceed `u64::MAX`.
+The bump helpers pad missing release components with zeros before incrementing.
+For example, `next_stable("1-rc.2")` returns `"1.0.0"`. They raise `ValueError`
+when incrementing a component would exceed `u64::MAX`.
 
 ## Hashable (Sets and Dicts)
 
@@ -242,6 +249,10 @@ Detection rules (in priority order):
 11. Otherwise → Generic
 
 A detected ecosystem whose parser rejects the string falls back to `generic`.
+With `ecosystem="auto"`, comparison chooses the ecosystem from the left operand,
+batch comparison makes that choice per pair, and collection helpers use the
+first item. A `Version` supplies its stored ecosystem. Subsequent operands
+must parse under the selected ecosystem.
 
 ## Ecosystem-Specific Comparison
 
@@ -330,6 +341,9 @@ Version("1.2.3-rc.1+build.42").to_dict()
 # }
 ```
 
+PEP 440 release fields exclude postrelease counters. Both `1.2-3` and
+`1.2.post3` have release `(1, 2)`, patch zero and a postrelease counter of 3.
+
 ### `sort_key()` — Database-Friendly Sort Key
 
 ```python
@@ -414,7 +428,11 @@ of the order in which the caller supplies the constraints.
 **OSV.** Each `introduced` → `fixed`/`last_affected` pair in a range is its own
 affected window, and a range with several pairs matches versions in any of them.
 Events are ordered by version before evaluation, so a `fixed` listed before its
-`introduced` still reads as one window. A `limit` gates the whole range: a
+`introduced` still reads as one window. Equal-precedence events are grouped,
+including duplicate events and aliases. At a shared boundary an existing
+window closes before a new one opens. With no existing window, an introduction
+paired with `last_affected` at that boundary covers just that version, and
+one paired with `fixed` covers nothing. A `limit` gates the whole range: a
 version is affected only when it sorts before at least one listed limit,
 whatever window it falls in, and a limit of `*` imposes no gate.
 `type: "SEMVER"` always uses strict SemVer ordering, including for packages
@@ -549,6 +567,31 @@ anyver.sort_versions(["16-qpr2:0", "15:2026-06-01", "15:0"], ecosystem="android"
 anyver.compare("6.4.3-debian-12-r10", "6.4.3", ecosystem="bitnami")   #  1
 anyver.compare("1.0.0-rc-2", "1.0.0", ecosystem="bitnami")            # -1 — the suffix is the version's own
 ```
+
+## Input size and memory use
+
+The OSV limits above apply to advisory matching. The ordinary version and range
+APIs have no application-wide byte or item limit. For data from external
+sources, enforce a byte budget per string and cap the number of items and range
+branches at ingestion. Choose limits appropriate to the package source. Reject
+oversized records as a whole so truncation cannot change a range or a result.
+
+- Parsing retains the version text and its components. Compiled ranges retain
+  their bounds. Intersections may compare every pair of OR branches.
+- `min_version`, `max_version` and `latest_stable` consume iterables in one pass
+  and retain only the current best candidate between iterations.
+- Sorting keeps the input and ordering data in memory. Stable filtering keeps
+  the returned items. Batch comparison processes up to 256 pairs at a time
+  and returns a list containing one result per pair.
+- Larger sorts release the Python GIL during sorting. Batch comparison releases
+  it for full chunks after extracting the Python inputs.
+
+## Release verification
+
+Manual runs of the packaging workflow build and test artifacts. Publication
+requires a published GitHub release tagged `v<version>` matching `Cargo.toml`,
+successful CI checks on the same commit, a verified source distribution,
+and smoke-tested wheels. The publish job uses the `pypi` environment.
 
 ## Performance
 

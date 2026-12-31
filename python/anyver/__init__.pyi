@@ -219,7 +219,9 @@ def osv_affected(version: str, affected: dict[str, Any], ecosystem: str | None =
     """Test a version against an OSV `affected` entry.
 
     Each `introduced` → `fixed`/`last_affected` pair in a range is a separate
-    affected window, and events are ordered by version before evaluation. A
+    affected window. Equal-precedence events are grouped. An introduction
+    and close at the same version reopen an existing window or form a
+    single-version (last_affected) or empty (fixed) window on their own. A
     `limit` gates the whole range: a version is affected only when it sorts
     before at least one listed limit. `type: "GIT"` ranges are skipped.
     When `ecosystem` is omitted it is read from

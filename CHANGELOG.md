@@ -1,5 +1,23 @@
 # Changelog 
 
+## Unreleased
+
+### Fixed
+- Group OSV events at equal precedence to make single-version windows and
+  adjacent windows independent of input order.
+- Preserve all native Arch, RubyGems and Maven range predicates. Check
+  intersections using ecosystem minimum versions, discrete successors and
+  native equality rules. Reject comparison operators inside interval bounds.
+- Apply the same automatic parsing fallback to strings and version objects.
+  Keep PEP 440 postrelease counters separate from release fields. Pad short
+  releases before bumping or removing a qualifier.
+
+### Performance and verification
+- Borrow parsed objects for comparisons, stream selection, and release the
+  GIL for large sorts and full comparison batches.
+- Require CI on the packaged commit and a matching release tag for publication.
+  Manual package builds no longer publish.
+
 ## [2.3.0] - 2026-12-12
 
 This release adds compiled version ranges and expands OSV coverage. It also
