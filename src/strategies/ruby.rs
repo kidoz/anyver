@@ -19,10 +19,35 @@ impl RubyVersion {
         if self.canonical == other.canonical {
             return Ordering::Equal;
         }
+        self.compare_raw(other)
+    }
+
+    pub(crate) fn compare_raw(&self, other: &Self) -> Ordering {
         (0..self.raw.len().max(other.raw.len()))
             .map(|i| self.raw.get(i).unwrap_or(&ZERO).cmp(other.raw.get(i).unwrap_or(&ZERO)))
             .find(|&order| order != Ordering::Equal)
             .unwrap_or(Ordering::Equal)
+    }
+
+    pub(crate) fn shortest_prefix_len(&self) -> usize {
+        self.canonical.iter().position(|part| part.0 == 0).unwrap_or(self.canonical.len()).max(1)
+    }
+
+    pub(crate) fn prefix_len(&self) -> usize {
+        self.raw.iter().position(|part| part.0 == 0).unwrap_or(self.raw.len())
+    }
+
+    /// Canonical equality erases zeros before the first qualifier. Placing
+    /// that qualifier at different positions can change raw ordering.
+    pub(crate) fn with_prefix_len(&self, len: usize) -> Option<Self> {
+        let start = self.canonical.iter().position(|part| part.0 == 0)?;
+        if len < start.max(1) {
+            return None;
+        }
+        let mut raw = self.canonical[..start].to_vec();
+        raw.resize(len, ZERO);
+        raw.extend_from_slice(&self.canonical[start..]);
+        Some(Self { raw, canonical: self.canonical.clone(), is_prerelease: self.is_prerelease })
     }
 
     pub(crate) fn sort_key(&self) -> SortKey {

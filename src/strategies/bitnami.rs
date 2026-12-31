@@ -56,6 +56,14 @@ impl BitnamiVersion {
         Ok(Self { app: parse_generic(app), revision })
     }
 
+    pub(crate) fn advance_revision(&mut self) -> bool {
+        let Some(next) = self.revision.checked_add(1) else {
+            return false;
+        };
+        self.revision = next;
+        true
+    }
+
     pub(super) fn version_view(&self, input: &str) -> ParsedVersion {
         let mut view = self.app.clone();
         input.clone_into(&mut view.raw);

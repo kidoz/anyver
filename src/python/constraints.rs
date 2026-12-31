@@ -8,28 +8,6 @@ use crate::ranges::RangeSet;
 
 use super::conv::{eco_from_str, value_error};
 
-#[cfg(test)]
-pub(crate) fn parse_constraint(spec: &str) -> Result<(&str, &str), String> {
-    let s = spec.trim();
-    if let Some(v) = s.strip_prefix(">=") {
-        Ok((">=", v.trim()))
-    } else if let Some(v) = s.strip_prefix("<=") {
-        Ok(("<=", v.trim()))
-    } else if let Some(v) = s.strip_prefix("!=") {
-        Ok(("!=", v.trim()))
-    } else if let Some(v) = s.strip_prefix("==") {
-        Ok(("==", v.trim()))
-    } else if let Some(v) = s.strip_prefix('>') {
-        Ok((">", v.trim()))
-    } else if let Some(v) = s.strip_prefix('<') {
-        Ok(("<", v.trim()))
-    } else {
-        Err(format!(
-            "invalid constraint: '{s}'; expected operator (>=, <=, >, <, ==, !=) followed by version"
-        ))
-    }
-}
-
 /// A reusable, validated range. All bounds are compiled at construction.
 #[pyclass(name = "VersionRange", module = "anyver", frozen)]
 pub(crate) struct PyVersionRange(RangeSet);

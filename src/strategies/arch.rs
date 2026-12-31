@@ -89,14 +89,24 @@ pub(crate) struct ArchVersion {
 }
 
 impl ArchVersion {
+    pub(crate) fn upstream_cmp(&self, other: &Self) -> Ordering {
+        self.epoch.cmp(&other.epoch).then_with(|| self.upstream.compare(&other.upstream))
+    }
+
+    pub(crate) fn without_release(&self) -> Self {
+        Self { release: None, epoch: self.epoch.clone(), upstream: self.upstream.clone() }
+    }
+
+    pub(crate) fn has_release(&self) -> bool {
+        self.release.is_some()
+    }
+
     pub(crate) fn compare(&self, other: &Self) -> Ordering {
-        self.epoch.cmp(&other.epoch).then_with(|| self.upstream.compare(&other.upstream)).then_with(
-            || match (&self.release, &other.release) {
-                (Some(left), Some(right)) => left.compare(right),
-                // A missing package release matches all releases of an upstream version.
-                _ => Ordering::Equal,
-            },
-        )
+        self.upstream_cmp(other).then_with(|| match (&self.release, &other.release) {
+            (Some(left), Some(right)) => left.compare(right),
+            // A missing package release matches all releases of an upstream version.
+            _ => Ordering::Equal,
+        })
     }
 
     pub(crate) fn hash_key(&self) -> SortKey {

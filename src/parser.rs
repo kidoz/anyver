@@ -108,23 +108,6 @@ ecosystems! {
     Bitnami: "bitnami" => "bitnami", ["bitnami"];
 }
 
-impl Ecosystem {
-    pub(crate) fn uses_semver(self) -> bool {
-        matches!(
-            self,
-            Self::Semver
-                | Self::Npm
-                | Self::Crates
-                | Self::Hex
-                | Self::Swift
-                | Self::Dart
-                | Self::Julia
-                | Self::Helm
-                | Self::Go
-        )
-    }
-}
-
 pub(crate) fn autodetect_ecosystem(version: &str) -> Ecosystem {
     let lower = version.to_ascii_lowercase();
 

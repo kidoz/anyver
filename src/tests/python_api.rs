@@ -87,7 +87,12 @@ fn test_parser_is_stable_postrelease() {
 
 #[test]
 fn test_satisfies_ge() {
-    assert!(parse_constraint(">=1.0.0").is_ok());
+    assert!(
+        crate::ranges::RangeSet::parse(">=1.0.0", Ecosystem::Generic)
+            .unwrap()
+            .contains("1.0.0")
+            .unwrap()
+    );
 }
 
 #[test]

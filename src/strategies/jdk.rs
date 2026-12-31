@@ -20,6 +20,12 @@ pub(crate) struct JdkVersion {
 }
 
 impl JdkVersion {
+    /// Optional build information sorts last. A hyphen is the smallest
+    /// character in its alphabet, including for the first optional suffix.
+    pub(crate) fn advance(&mut self) {
+        self.optional.get_or_insert_with(String::new).push('-');
+    }
+
     pub(crate) fn is_prerelease(&self) -> bool {
         self.prerelease != Prerelease::Release
     }

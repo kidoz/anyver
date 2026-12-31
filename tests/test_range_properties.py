@@ -189,4 +189,107 @@ def test_compiled_conjunction_keeps_native_comparisons(ecosystem, target, bounds
     for order in permutations(bounds):
         selected = VersionRange(",".join(order), ecosystem)
         assert selected.contains(target) == expected
-        assert selected.intersects(VersionRange("==" + target, ecosystem)) == expected
+        exact = VersionRange("==" + target, ecosystem)
+        # Ruby's canonical equality spans spellings on different sides of
+        # the same bound. The literal target alone cannot prove disjointness.
+        if ecosystem == "ruby":
+            assert "1.0.b" in exact and "1.0.b" in selected
+            assert selected.intersects(exact)
+        else:
+            assert selected.intersects(exact) == expected
+
+
+@pytest.mark.parametrize(
+    "target,clauses",
+    [
+        ("1.0-2", [">=1.0", ">1.0-1"]),
+        ("1.0-1", ["<=1.0", "<1.0-2"]),
+        ("1.0", ["==1.0-1", "==1.0-2"]),
+    ],
+)
+def test_arch_conjunctions_keep_native_witnesses(target, clauses):
+    for a, b in permutations(clauses):
+        left, right = VersionRange(a, "arch"), VersionRange(b, "arch")
+        assert target in left and target in right
+        assert target in VersionRange(f"{a},{b}", "arch")
+        assert left.intersects(right)
+
+
+@pytest.mark.parametrize(
+    "eco,lower,upper,expected",
+    [
+        ("pep440", "*", "<0.dev0", False),
+        ("pep440", "*", "<=0.dev0", True),
+        ("pep440", "!=0.dev0", "<=0.dev0", False),
+        ("nuget", ">1-alpha", "<1-alpha.0", False),
+        ("nuget", ">1-alpha,!=1-ALPHA.0", "<1-alpha.0.0", False),
+        ("nuget", ">1.0", "<1.0.0.1-0", False),
+        ("nuget", ">1.0", "<=1.0.0.1-0", True),
+        ("nuget", ">2147483647.2147483647.2147483647.2147483647", "*", False),
+        ("bitnami", ">6.4.3-debian-12-r10", "<6.4.3-debian-12-r11", False),
+        ("bitnami", ">1-r2,!=1-r3", "<1-r4", False),
+        ("bitnami", ">1-r2,!=1-r3", "<=1-r4", True),
+        ("jdk", "*", "<1-0", False),
+        ("jdk", ">21+1", "<21+1--", False),
+        ("arch", "==1.0-1,!=1.0", "==1.0-2", False),
+        ("arch", "==1.0", ">1.0-1", True),
+        ("arch", ">1.0", "<1.0-2", False),
+    ],
+)
+def test_intersections_respect_version_domain(eco, lower, upper, expected):
+    for a, b in permutations((lower, upper)):
+        assert anyver.ranges_intersect(a, b, eco) is expected
+        assert VersionRange(a, eco).intersects(VersionRange(b, eco)) is expected
+
+
+@pytest.mark.parametrize("spec", ["[>=1.0,2.0)", "[1.0,<<2.0)", "[1.0,<=2.0)", "[1.0,2.0=3)"])
+def test_interval_bounds_reject_operators(spec):
+    for value in (spec, "* || " + spec):
+        with pytest.raises(ValueError):
+            VersionRange(value)
+        with pytest.raises(ValueError):
+            anyver.satisfies("1.5", value)
+
+
+@pytest.mark.parametrize(
+    "eco,versions",
+    [
+        ("maven", ["0", "1", "1-foo.sp-0", "1-foo-alpha", "1-foo", "1-rc", "1-1", "2"]),
+        ("arch", ["1", "1-1", "1-1.1", "1-2", "1.0", "1.0-1", "2"]),
+        ("ruby", ["1", "1.a", "1.0.a", "1.b", "1.0.b", "1.0.0.b", "2"]),
+    ],
+)
+def test_native_intersection_preserves_known_witnesses(eco, versions):
+    ranges = [
+        VersionRange(op + version, eco)
+        for op, version in product(["<", "<=", ">", ">=", "!=", "=="], versions)
+    ]
+    accepted = [{v for v in versions if v in r} for r in ranges]
+    for i, j in product(range(len(ranges)), repeat=2):
+        if accepted[i] & accepted[j]:
+            assert ranges[i].intersects(ranges[j])
+
+
+@pytest.mark.parametrize("eco", ["maven", "arch", "ruby"])
+def test_disjoint_native_ranges(eco):
+    assert not anyver.ranges_intersect(">2", "<1", eco)
+    assert not anyver.ranges_intersect("<1", ">=1", eco)
+    assert not anyver.ranges_intersect("==1", "!=1", eco)
+
+
+@pytest.mark.parametrize(
+    "eco,versions",
+    [
+        ("nuget", ["1-rc" + ".0" * i for i in range(5)]),
+        ("bitnami", [f"6.4.3-debian-12-r{i}" for i in range(5)]),
+        ("jdk", ["21+3"] + ["21+3-" + "-" * i for i in range(1, 5)]),
+        ("alpine", ["1"] + [f"1-r{i}" for i in range(4)]),
+        ("homebrew", [f"1_{i}" for i in range(5)]),
+    ],
+)
+def test_discrete_intersections_by_enumeration(eco, versions):
+    domain = f">={versions[0]},<={versions[-1]}"
+    specs = [f"{domain},{op}{v}" for op, v in product(["<", "<=", ">", ">=", "!=", "=="], versions)]
+    ranges = [VersionRange(spec, eco) for spec in specs]
+    for left, right in product(ranges, repeat=2):
+        assert left.intersects(right) == any(v in left and v in right for v in versions)

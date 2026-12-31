@@ -12,6 +12,28 @@ pub(crate) struct NugetVersion {
 }
 
 impl NugetVersion {
+    /// The smallest extension of a prerelease is .0. After a stable
+    /// release advance its four-part core with carry, then start at -0.
+    pub(crate) fn advance(&mut self) -> bool {
+        if let Some(pre) = &mut self.prerelease {
+            pre.push_str(".0");
+        } else {
+            self.release.resize(4, 0);
+            let Some(i) = self.release.iter().rposition(|&n| n < i32::MAX as u32) else {
+                return false;
+            };
+            self.release[i] += 1;
+            self.release[i + 1..].fill(0);
+            for (token, &part) in self.key.iter_mut().zip(&self.release) {
+                token.1 = u64::from(part);
+            }
+            self.key[4].0 = 0;
+            self.prerelease = Some("0".into());
+        }
+        self.key.push((0, 0, String::new()));
+        true
+    }
+
     pub(crate) fn key(&self) -> &SortKey {
         &self.key
     }
