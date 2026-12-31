@@ -610,11 +610,11 @@ Built in Rust for speed. Typical benchmarks (Apple M-series):
 
 `anyver` follows [Semantic Versioning](https://semver.org/).
 
-Version **2.3.0** adds compiled ranges, Android security-bulletin and Bitnami
-image-tag ordering, and layered OSV ecosystem resolution. Range validation now
-checks every branch, and VERS and OSV timelines share one total order in
-Maven, RubyGems, and Arch. See the [2.3.0 migration
-notes](CHANGELOG.md#230---2026-12-12) before upgrading from 2.2.1.
+Version **2.3.1** fixes range intersections, OSV events that share a version,
+automatic detection, PEP 440 metadata and version bumping. See the
+[2.3.1 compatibility notes](CHANGELOG.md#231---2026-12-31) for details.
+For upgrades from 2.2.1, also review the [2.3.0 migration
+notes](CHANGELOG.md#230---2026-12-12).
 
 The public API surface covered by SemVer guarantees:
 

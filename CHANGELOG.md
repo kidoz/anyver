@@ -1,6 +1,6 @@
 # Changelog 
 
-## Unreleased
+## [2.3.1] - 2026-12-31
 
 ### Fixed
 - Group OSV events at equal precedence to make single-version windows and
@@ -17,6 +17,12 @@
   GIL for large sorts and full comparison batches.
 - Require CI on the packaged commit and a matching release tag for publication.
   Manual package builds no longer publish.
+- Refresh the Rust lockfile and align the build and lint tooling with CI.
+
+### Compatibility
+- The public Python signatures and supported interpreter versions are unchanged.
+  Recheck cached range and advisory decisions at shared boundaries. Recompute
+  exported release fields for implicit PEP 440 postreleases such as `1.2-3`.
 
 ## [2.3.0] - 2026-12-12
 
