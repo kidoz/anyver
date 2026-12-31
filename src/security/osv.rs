@@ -215,25 +215,37 @@ fn timeline_contains(
         (_, None) => Ordering::Greater,
         (Some(a), Some(b)) => a.compare(b),
     });
-    // An introduction opens a window. An unmatched close starts at -infinity.
-    // A second introduction leaves the preceding window open to infinity.
+    // Collapse duplicate events at equal precedence (including build aliases).
+    // If a window is already open, close it before reopening at this boundary.
+    // Otherwise an introduction and close here form a point or an empty window.
     let mut open = None;
-    for (bound, event) in timeline {
-        let order = bound.as_ref().map_or(Ordering::Greater, |v| target.compare(v));
-        match event {
-            OsvEvent::Introduced(_) => {
-                if open == Some(true) {
+    for group in timeline.chunk_by(|(a, _), (b, _)| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.compare(b).is_eq(),
+        _ => false,
+    }) {
+        let order = group[0].0.as_ref().map_or(Ordering::Greater, |v| target.compare(v));
+        let starts = group.iter().any(|(_, e)| matches!(e, OsvEvent::Introduced(_)));
+        let inclusive = group.iter().any(|(_, e)| matches!(e, OsvEvent::LastAffected(_)));
+        let closes = inclusive || group.iter().any(|(_, e)| matches!(e, OsvEvent::Fixed(_)));
+        if closes {
+            if starts && open.is_none() {
+                if inclusive && order.is_eq() {
                     return Ok(true);
                 }
-                open = Some(!order.is_lt());
+                continue;
             }
-            OsvEvent::Fixed(_) | OsvEvent::LastAffected(_) => {
-                let inclusive = matches!(event, OsvEvent::LastAffected(_));
-                if open.take().unwrap_or(true) && (order.is_lt() || inclusive && order.is_eq()) {
-                    return Ok(true);
-                }
+            // An unmatched close covers the interval from negative infinity.
+            if open.take().unwrap_or(true) && (order.is_lt() || inclusive && order.is_eq()) {
+                return Ok(true);
             }
-            OsvEvent::Limit(_) => {}
+        }
+        if starts {
+            // A second distinct introduction leaves the first window unbounded.
+            if open == Some(true) {
+                return Ok(true);
+            }
+            open = Some(!order.is_lt());
         }
     }
     Ok(open.unwrap_or(false))

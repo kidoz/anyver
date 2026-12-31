@@ -378,7 +378,7 @@ fn test_osv_events_are_sorted_before_evaluation() {
 }
 
 #[test]
-fn test_osv_equal_versions_keep_input_order() {
+fn test_osv_equal_versions_resolve_against_open_window() {
     // Branch boundaries that share a version stay closed-then-opened, and a
     // window that opens and closes on one version stays empty.
     let npm = Ecosystem::Npm;
