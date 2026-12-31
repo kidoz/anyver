@@ -3,18 +3,18 @@
 //! This `mod.rs` is a thin facade. The implementation is split by
 //! responsibility — see `.agents/contexts/conventions/RUST_CODE_DECOMPOSITION.md`:
 //!
-//! - [`generic`]    — generic segment comparator (`cmp_parsed`, `cmp_segments`)
-//! - [`semver`]     — strict `SemVer` (also Go, crates.io, Hex, Swift, npm)
-//! - [`pep440`]     — PEP 440 incl. local-version labels
-//! - [`debian`]     — dpkg `verrevcmp` (and the shared epoch splitter)
-//! - [`rpm`]        — RPM `rpmvercmp`
-//! - [`maven`]      — Apache Maven `ComparableVersion`
+//! - `generic`    — generic segment comparator (`cmp_parsed`, `cmp_segments`)
+//! - `semver`     — strict `SemVer` (also Go, crates.io, Hex, Swift, npm)
+//! - `pep440`     — PEP 440 incl. local-version labels
+//! - `debian`     — dpkg `verrevcmp` (and the shared epoch splitter)
+//! - `rpm`        — RPM `rpmvercmp`
+//! - `maven`      — Apache Maven `ComparableVersion`
 //! - `hackage`      — dotted numeric package versions
 //! - `jdk`          — Java runtime version strings
-//! - [`android`]      — Android security-bulletin versions (`branch:spl`)
-//! - [`bitnami`]      — Bitnami container image tags
-//! - [`validators`] — per-ecosystem input preconditions
-//! - [`registry`]   — `ParsedRepr`, ecosystem dispatch
+//! - `android`      — Android security-bulletin versions (`branch:spl`)
+//! - `bitnami`      — Bitnami container image tags
+//! - `validators` — per-ecosystem input preconditions
+//! - `registry`   — `ParsedRepr`, ecosystem dispatch
 //!
 //! The registry owns parsing, native comparison, portable keys and version
 //! views. Collections and advisory timelines share its total ordering.
@@ -44,6 +44,7 @@ pub(crate) type SortKey = Vec<(i32, u64, String)>;
 
 pub(crate) use bitnami::bitnami_app_version;
 pub(crate) use generic::*;
+pub(crate) use maven::{MAX_DEPTH as MAVEN_MAX_DEPTH, MavenToken};
 pub(crate) use pep440::compatible_upper_bound;
 pub(crate) use registry::*;
 

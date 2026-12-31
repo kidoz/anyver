@@ -46,7 +46,7 @@ const RELEASE_RANK: usize = 5;
 
 /// Maximum list-nesting depth; see the module docs. Deeper input is rejected
 /// rather than flattened, so ordering is never silently changed.
-const MAX_DEPTH: usize = 256;
+pub(crate) const MAX_DEPTH: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Item {
@@ -79,7 +79,56 @@ pub(crate) struct MavenVersion {
     items: Vec<Item>,
 }
 
+/// A sublist always occupies the last slot of its parent. A stream of
+/// tokens with explicit descents therefore preserves the full item tree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MavenToken<'a> {
+    Qualifier(&'a str),
+    Descend,
+    Number(&'a str),
+}
+
+impl MavenToken<'_> {
+    /// Compare one position only. Two descents defer to the next position.
+    pub(crate) fn compare(self, other: Self) -> Ordering {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => cmp_int(a, b),
+            (Self::Qualifier(a), Self::Qualifier(b)) => cmp_qualifier(a, b),
+            (Self::Descend, Self::Descend) => Ordering::Equal,
+            (Self::Qualifier(_), _) | (_, Self::Number(_)) => Ordering::Less,
+            _ => Ordering::Greater,
+        }
+    }
+
+    /// The first non-null token determines comparison to an absent tail.
+    pub(crate) fn sign(self) -> Ordering {
+        match self {
+            Self::Number("") | Self::Descend => Ordering::Equal,
+            Self::Number(_) => Ordering::Greater,
+            Self::Qualifier(q) => cmp_qualifier(q, ""),
+        }
+    }
+}
+
 impl MavenVersion {
+    pub(crate) fn tokens(&self) -> Vec<MavenToken<'_>> {
+        fn append<'a>(items: &'a [Item], out: &mut Vec<MavenToken<'a>>) {
+            for item in items {
+                match item {
+                    Item::Int(s) => out.push(MavenToken::Number(s)),
+                    Item::Str(s) => out.push(MavenToken::Qualifier(s)),
+                    Item::List(list) => {
+                        out.push(MavenToken::Descend);
+                        append(list, out);
+                    }
+                }
+            }
+        }
+        let mut tokens = Vec::new();
+        append(&self.items, &mut tokens);
+        tokens
+    }
+
     /// Maven's `getCanonical()`: the normalized item tree rendered back to a
     /// version string, so every version that compares equal renders the same
     /// text (`1.0-1` and `1.0.0-1` both canonicalize to `1-1`). `Version`'s

@@ -25,6 +25,53 @@ use super::validators::{
     validate_terraform,
 };
 
+/// Range compilation depends on the domain as well as comparison order.
+/// Native predicates cannot be reduced to the strongest two endpoints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RangeDomain {
+    Semver,
+    Npm,
+    Native,
+    Hackage,
+    Interval { minimum: Option<&'static str> },
+}
+
+impl Ecosystem {
+    pub(crate) fn range_domain(self) -> RangeDomain {
+        use Ecosystem as E;
+        use RangeDomain as D;
+        match self {
+            E::Npm => D::Npm,
+            E::Semver | E::Crates | E::Hex | E::Swift | E::Dart | E::Julia | E::Helm | E::Go => {
+                D::Semver
+            }
+            E::Ruby | E::Maven | E::Arch => D::Native,
+            E::Hackage => D::Hackage,
+            E::Nuget => D::Interval { minimum: Some("0-0") },
+            E::Jdk => D::Interval { minimum: Some("1-0") },
+            E::Pep440 => D::Interval { minimum: Some("0.dev0") },
+            E::Cpan => D::Interval { minimum: Some("0") },
+            E::Cran => D::Interval { minimum: Some("0.0") },
+            E::Android => D::Interval { minimum: Some(":0") },
+            E::Generic
+            | E::Debian
+            | E::Rpm
+            | E::Composer
+            | E::Calver
+            | E::Alpine
+            | E::Docker
+            | E::Conda
+            | E::Gentoo
+            | E::Spack
+            | E::Terraform
+            | E::Nix
+            | E::Freebsd
+            | E::Homebrew
+            | E::Bitnami => D::Interval { minimum: None },
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum ParsedRepr {
     Generic(ParsedVersion),
@@ -45,7 +92,67 @@ pub(crate) enum ParsedRepr {
     Bitnami(BitnamiVersion),
 }
 
+/// Result of looking for the least strictly greater version.
+pub(crate) enum Successor {
+    Advanced,
+    Maximum,
+    NoImmediate,
+}
+
+/// Alpine and Homebrew store arbitrary-width revisions as canonical
+/// decimal digits (the empty string represents zero).
+fn increment_revision((_, len, digits): &mut (i32, u64, String)) {
+    let n = digits.trim_end_matches('9').len();
+    let carry = digits.len() - n;
+    if n == 0 {
+        digits.clear();
+        digits.push('1');
+    } else {
+        let digit = digits.as_bytes()[n - 1];
+        digits.truncate(n - 1);
+        digits.push(char::from(digit + 1));
+    }
+    digits.extend(std::iter::repeat_n('0', carry));
+    *len = digits.len() as u64;
+}
+
 impl ParsedRepr {
+    /// Advance the comparison representation in place. These temporary
+    /// candidates are used exclusively for interval membership.
+    pub(crate) fn advance(&mut self) -> Successor {
+        match self {
+            Self::Nuget(v) => {
+                if !v.advance() {
+                    return Successor::Maximum;
+                }
+            }
+            Self::Jdk(v) => v.advance(),
+            Self::Bitnami(v) => {
+                if !v.advance_revision() {
+                    // A higher application version can always be refined.
+                    return Successor::NoImmediate;
+                }
+            }
+            Self::Homebrew(key) => {
+                if let Some(revision) = key.last_mut() {
+                    increment_revision(revision);
+                }
+            }
+            Self::Alpine(v) => {
+                // The final token terminates the key. An absent package
+                // revision immediately precedes the explicit revision -r0.
+                let i = v.key.len() - 2;
+                if v.key[i].0 == 1 {
+                    increment_revision(&mut v.key[i]);
+                } else {
+                    v.key.insert(i + 1, (1, 0, String::new()));
+                }
+            }
+            _ => return Successor::NoImmediate,
+        }
+        Successor::Advanced
+    }
+
     pub(crate) fn version_view(&self, input: &str) -> ParsedVersion {
         match self {
             Self::Generic(parsed) => parsed.clone(),

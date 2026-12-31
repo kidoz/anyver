@@ -13,7 +13,10 @@ use crate::ranges::RangeSet;
 fn test_empty_range_is_rejected() {
     for input in ["", "   ", ",", " , ", "||"] {
         let err = RangeSet::parse(input, Ecosystem::Generic).unwrap_err();
-        assert!(err.contains("empty range"), "{input:?} should be rejected, got: {err}");
+        assert!(
+            err.to_string().contains("empty range"),
+            "{input:?} should be rejected, got: {err}"
+        );
     }
 }
 
@@ -328,4 +331,45 @@ fn test_hackage_successors() {
     assert!(!parse(">1,!=1.0").intersects(&parse("<1.0.0")).unwrap());
     assert!(parse(">1").intersects(&parse("<=1.0")).unwrap());
     assert!(!parse("<0").intersects(&parse("*")).unwrap());
+}
+
+#[test]
+fn test_native_range_witnesses() {
+    for (eco, a, b, witness) in [
+        (Ecosystem::Arch, "==1.0-1", "==1.0-2", "1.0"),
+        (Ecosystem::Arch, ">=1.0", ">1.0-1", "1.0-2"),
+        (Ecosystem::Maven, ">1-foo", "<1-foo-alpha", "1-foo.sp-0"),
+        (Ecosystem::Maven, ">1-foo-alpha", "<1-foo.sp-0", "1-foo"),
+        (Ecosystem::Ruby, ">1.a,>1.0.a", "==1.b", "1.0.b"),
+    ] {
+        let left = RangeSet::parse(a, eco).unwrap();
+        let right = RangeSet::parse(b, eco).unwrap();
+        assert!(left.contains(witness).unwrap() && right.contains(witness).unwrap());
+        assert!(left.intersects(&right).unwrap());
+        assert!(right.intersects(&left).unwrap());
+    }
+}
+
+#[test]
+fn test_revision_successors_with_carry() {
+    for (eco, separator) in [(Ecosystem::Alpine, "-r"), (Ecosystem::Homebrew, "_")] {
+        for digits in ["9", "1099", "9999999999999999999999999999"] {
+            let next = digits.parse::<u128>().unwrap() + 1;
+            let left = RangeSet::parse(&format!(">1{separator}{digits}"), eco).unwrap();
+            let right = RangeSet::parse(&format!("<1{separator}{next}"), eco).unwrap();
+            assert!(!left.intersects(&right).unwrap());
+            let right = RangeSet::parse(&format!("<=1{separator}{next}"), eco).unwrap();
+            assert!(left.intersects(&right).unwrap());
+        }
+    }
+}
+
+#[test]
+fn test_range_errors_are_typed() {
+    use crate::ranges::RangeError;
+    assert!(matches!(RangeSet::parse("[1,<<2)", Ecosystem::Generic), Err(RangeError::Syntax(_))));
+    assert!(matches!(RangeSet::parse("==bad", Ecosystem::Semver), Err(RangeError::Version(_))));
+    let a = RangeSet::parse("*", Ecosystem::Jdk).unwrap();
+    let b = RangeSet::parse("*", Ecosystem::Nuget).unwrap();
+    assert!(matches!(a.intersects(&b), Err(RangeError::EcosystemMismatch)));
 }

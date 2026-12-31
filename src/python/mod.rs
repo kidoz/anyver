@@ -3,12 +3,12 @@
 //! This `mod.rs` is a thin facade. The bindings are split by responsibility —
 //! see `.agents/contexts/conventions/RUST_CODE_DECOMPOSITION.md`:
 //!
-//! - [`conv`]        — ecosystem resolution and `Version`/`str` extraction
-//! - [`pyversion`]   — the `Version` class (`PyVersion`)
-//! - [`compare`]     — comparison functions and predicates
-//! - [`constraints`] — constraint parsing and `satisfies`
-//! - [`stable`]      — stability-aware selectors
-//! - [`bump`]        — version-bumping helpers
+//! - `conv`        — ecosystem resolution and `Version`/`str` extraction
+//! - `pyversion`   — the `Version` class (`PyVersion`)
+//! - `compare`     — comparison functions and predicates
+//! - `constraints` — constraint parsing and `satisfies`
+//! - `stable`      — stability-aware selectors
+//! - `bump`        — version-bumping helpers
 //!
 //! Only the surface the crate's unit tests reach (`crate::python::*`) is
 //! re-exported below; everything else is registered into the module here.
@@ -26,8 +26,6 @@ mod stable;
 // Reached only by the crate's unit tests (`mod tests`, via `crate::python::*`).
 #[cfg(test)]
 pub(crate) use compare::compare_str_with_ecosystem;
-#[cfg(test)]
-pub(crate) use constraints::parse_constraint;
 
 #[pymodule(name = "_anyver")]
 fn anyver_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
