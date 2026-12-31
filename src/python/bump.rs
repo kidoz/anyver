@@ -14,7 +14,8 @@ fn increment(value: u64) -> PyResult<u64> {
 /// The numeric release component at `index`; missing or text → 0. A component
 /// wider than `u64` has no exact `u64` form to print or increment.
 fn component(v: &ParsedVersion, index: usize) -> PyResult<u64> {
-    match v.segments.get(index) {
+    // A number after a qualifier is its counter, never a release component.
+    match v.segments.iter().take_while(|s| !matches!(s, Seg::Text(_))).nth(index) {
         Some(Seg::Num(n)) => Ok(*n),
         Some(Seg::Wide(digits)) => {
             Err(value_error(format!("version component '{digits}' exceeds u64")))

@@ -156,6 +156,7 @@ impl ParsedRepr {
     pub(crate) fn version_view(&self, input: &str) -> ParsedVersion {
         match self {
             Self::Generic(parsed) => parsed.clone(),
+            Self::Pep440(parsed) => parsed.version_view(input),
             Self::Debian(_) => DebianVersion::version_view(input),
             Self::Android(parsed) => parsed.version_view(input),
             Self::Bitnami(parsed) => parsed.version_view(input),
@@ -165,7 +166,7 @@ impl ParsedRepr {
         }
     }
 
-    pub(crate) fn release_flags(&self, generic: &ParsedVersion) -> (bool, bool) {
+    pub(crate) fn release_flags(&self, fallback: impl FnOnce() -> (bool, bool)) -> (bool, bool) {
         match self {
             Self::Android(_) => (false, false),
             Self::Semver(v) => (v.pre.is_some(), false),
@@ -175,7 +176,8 @@ impl ParsedRepr {
             Self::Ruby(v) => (v.is_prerelease, false),
             Self::Cpan(v) => (v.is_alpha, false),
             Self::Alpine(v) => (v.is_prerelease, v.is_postrelease),
-            _ => (generic.is_prerelease, generic.is_postrelease),
+            Self::Generic(v) => (v.is_prerelease, v.is_postrelease),
+            _ => fallback(),
         }
     }
 
@@ -251,6 +253,16 @@ impl OrderedVersion {
             (Self::Native(a), Self::Native(b)) => a.compare(b),
             _ => unreachable!("mixed internal version orders"),
         }
+    }
+}
+
+/// Detection is a hint. Only select the detected ecosystem if it accepts
+/// the first value. All later values use that choice without a fallback.
+pub(crate) fn parse_auto(input: &str) -> (Ecosystem, ParsedRepr) {
+    let detected = crate::parser::autodetect_ecosystem(input);
+    match parse_for_ecosystem(detected, input) {
+        Ok(value) => (detected, value),
+        Err(_) => (Ecosystem::Generic, ParsedRepr::Generic(parse_generic(input))),
     }
 }
 

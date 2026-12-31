@@ -5,10 +5,12 @@
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::parser::{Ecosystem, Seg, autodetect_ecosystem};
-use crate::strategies::{ParsedRepr, parse_for_ecosystem};
+use crate::parser::{Ecosystem, Seg};
+use crate::strategies::{ParsedRepr, parse_auto, parse_for_ecosystem};
 
 use super::pyversion::PyVersion;
+use std::borrow::Cow;
+use std::cmp::Ordering;
 
 pub(crate) fn eco_from_str(input: &str) -> PyResult<Ecosystem> {
     Ecosystem::from_str(input).map_err(value_error)
@@ -46,58 +48,60 @@ pub(crate) fn value_error(message: impl Into<String>) -> PyErr {
     PyValueError::new_err(format!("{}… ({total} characters in total)", &message[..cut]))
 }
 
-pub(crate) fn resolve_eco(
-    ecosystem: &str,
-    first: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Ecosystem> {
-    if ecosystem.eq_ignore_ascii_case("auto") {
-        if let Some(obj) = first {
-            resolve_eco_for_obj("auto", obj)
-        } else {
-            Ok(Ecosystem::Generic)
-        }
-    } else {
-        eco_from_str(ecosystem)
-    }
+pub(super) fn requested_ecosystem(name: &str) -> PyResult<Option<Ecosystem>> {
+    if name.eq_ignore_ascii_case("auto") { Ok(None) } else { eco_from_str(name).map(Some) }
 }
 
-pub(crate) fn extract_raw(obj: &Bound<'_, PyAny>) -> PyResult<String> {
-    if let Ok(v) = obj.extract::<PyRef<PyVersion>>() {
-        Ok(v.inner.raw.clone())
-    } else if let Ok(s) = obj.extract::<String>() {
-        Ok(s)
-    } else {
-        Err(PyTypeError::new_err("expected Version or str"))
-    }
+/// Frozen Python versions and UTF-8 views stay borrowed for as long as
+/// their owning Python objects are held. No Python calls during comparison.
+#[derive(Clone, Copy)]
+pub(super) enum Input<'a> {
+    Text(&'a str),
+    Version(&'a PyVersion),
 }
 
-pub(crate) fn resolve_eco_for_obj(ecosystem: &str, obj: &Bound<'_, PyAny>) -> PyResult<Ecosystem> {
-    if ecosystem.eq_ignore_ascii_case("auto") {
-        if let Ok(v) = obj.extract::<PyRef<PyVersion>>() {
-            Ok(v.eco)
-        } else if let Ok(s) = obj.extract::<String>() {
-            Ok(autodetect_ecosystem(&s))
+impl<'a> Input<'a> {
+    pub(super) fn extract(obj: &'a Bound<'_, PyAny>) -> PyResult<Self> {
+        if let Ok(v) = obj.cast::<PyVersion>() {
+            Ok(Self::Version(v.get()))
         } else {
-            Err(PyTypeError::new_err("expected Version or str"))
+            obj.extract::<&str>()
+                .map(Self::Text)
+                .map_err(|_| PyTypeError::new_err("expected Version or str"))
         }
-    } else {
-        eco_from_str(ecosystem)
     }
-}
 
-pub(crate) fn extract_parsed_for_ecosystem(
-    obj: &Bound<'_, PyAny>,
-    ecosystem: Ecosystem,
-) -> PyResult<ParsedRepr> {
-    if let Ok(v) = obj.extract::<PyRef<PyVersion>>() {
-        if ecosystem == v.eco {
-            Ok(v.repr.clone())
-        } else {
-            parse_for_ecosystem(ecosystem, &v.inner.raw).map_err(value_error)
+    pub(super) fn raw(self) -> &'a str {
+        match self {
+            Self::Text(s) => s,
+            Self::Version(v) => &v.view().raw,
         }
-    } else if let Ok(s) = obj.extract::<String>() {
-        parse_for_ecosystem(ecosystem, &s).map_err(value_error)
-    } else {
-        Err(PyTypeError::new_err("expected Version or str"))
+    }
+
+    pub(super) fn parse(
+        self,
+        requested: Option<Ecosystem>,
+    ) -> Result<(Ecosystem, Cow<'a, ParsedRepr>), String> {
+        if let Self::Version(v) = self
+            && requested.is_none_or(|eco| v.eco == eco)
+        {
+            return Ok((v.eco, Cow::Borrowed(&v.repr)));
+        }
+        let raw = self.raw();
+        let (eco, parsed) = match requested {
+            Some(eco) => (eco, parse_for_ecosystem(eco, raw)?),
+            None => parse_auto(raw),
+        };
+        Ok((eco, Cow::Owned(parsed)))
+    }
+
+    pub(super) fn compare(
+        self,
+        other: Self,
+        requested: Option<Ecosystem>,
+    ) -> Result<Ordering, String> {
+        let (eco, left) = self.parse(requested)?;
+        let (_, right) = other.parse(Some(eco))?;
+        Ok(left.compare(&right))
     }
 }

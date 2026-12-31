@@ -8,17 +8,35 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple, PyType};
 use std::cmp::Ordering;
 
-use crate::parser::{Ecosystem, ParsedVersion, Seg, autodetect_ecosystem, parse};
-use crate::strategies::{ParsedRepr, parse_for_ecosystem};
+use crate::parser::{Ecosystem, ParsedVersion, Seg};
+use crate::strategies::{ParsedRepr, parse_auto, parse_for_ecosystem};
 
-use super::conv::{SegToPy, eco_from_str, extract_parsed_for_ecosystem, value_error};
+use super::conv::{Input, SegToPy, eco_from_str, value_error};
 
-#[pyclass(name = "Version", module = "anyver", from_py_object)]
+#[pyclass(name = "Version", module = "anyver", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub(crate) struct PyVersion {
-    pub(crate) inner: ParsedVersion,
+    projection: Option<ParsedVersion>,
     pub(crate) eco: Ecosystem,
     pub(crate) repr: ParsedRepr,
+}
+
+impl PyVersion {
+    pub(super) fn view(&self) -> &ParsedVersion {
+        match &self.repr {
+            ParsedRepr::Generic(parsed) => parsed,
+            _ => self.projection.as_ref().expect("native version has a metadata view"),
+        }
+    }
+
+    fn release_number<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, PyAny>> {
+        if let ParsedRepr::Pep440(v) = &self.repr
+            && index >= v.release_len
+        {
+            return Ok(0u64.into_pyobject(py)?.into_any());
+        }
+        self.number_at(py, index)
+    }
 }
 
 #[pymethods]
@@ -27,19 +45,15 @@ impl PyVersion {
     #[pyo3(signature = (version, ecosystem = "auto"))]
     pub(crate) fn new(version: &str, ecosystem: &str) -> PyResult<Self> {
         let (eco, repr) = if ecosystem.eq_ignore_ascii_case("auto") {
-            let detected = autodetect_ecosystem(version);
-            // Auto-detection: fall back to generic if ecosystem parse fails
-            match parse_for_ecosystem(detected, version) {
-                Ok(r) => (detected, r),
-                Err(_) => (Ecosystem::Generic, ParsedRepr::Generic(parse(version))),
-            }
+            parse_auto(version)
         } else {
             let eco = eco_from_str(ecosystem)?;
             let repr = parse_for_ecosystem(eco, version).map_err(value_error)?;
             (eco, repr)
         };
-        let inner = repr.version_view(version);
-        Ok(PyVersion { inner, eco, repr })
+        let projection =
+            (!matches!(repr, ParsedRepr::Generic(_))).then(|| repr.version_view(version));
+        Ok(PyVersion { projection, eco, repr })
     }
 
     fn __richcmp__<'py>(
@@ -82,31 +96,31 @@ impl PyVersion {
     }
 
     fn __str__(&self) -> &str {
-        &self.inner.raw
+        &self.view().raw
     }
 
     fn __repr__(&self) -> String {
-        format!("Version('{}')", self.inner.raw)
+        format!("Version('{}')", self.view().raw)
     }
 
     fn __len__(&self) -> usize {
-        self.inner.segments.len()
+        self.view().segments.len()
     }
 
     #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
     fn __getitem__<'py>(&self, py: Python<'py>, idx: isize) -> PyResult<Bound<'py, PyAny>> {
-        let len = self.inner.segments.len() as isize;
+        let len = self.view().segments.len() as isize;
         let real_idx = if idx < 0 { len + idx } else { idx };
         if real_idx < 0 || real_idx >= len {
             return Err(PyIndexError::new_err(format!(
                 "segment index {idx} out of range (version has {len} segments)"
             )));
         }
-        self.inner.segments[real_idx as usize].to_py(py)
+        self.view().segments[real_idx as usize].to_py(py)
     }
 
     fn __bool__(&self) -> bool {
-        !self.inner.segments.is_empty()
+        !self.view().segments.is_empty()
     }
 
     fn __hash__(&self) -> u64 {
@@ -137,7 +151,7 @@ impl PyVersion {
 
     #[getter]
     fn raw(&self) -> &str {
-        &self.inner.raw
+        &self.view().raw
     }
 
     #[getter]
@@ -147,22 +161,22 @@ impl PyVersion {
 
     #[getter]
     fn epoch(&self) -> u64 {
-        self.inner.epoch
+        self.view().epoch
     }
 
     #[getter]
     fn build(&self) -> &str {
-        &self.inner.build
+        &self.view().build
     }
 
     #[getter]
     pub(crate) fn is_prerelease(&self) -> bool {
-        self.repr.release_flags(&self.inner).0
+        self.repr.release_flags(|| (self.view().is_prerelease, self.view().is_postrelease)).0
     }
 
     #[getter]
     fn is_postrelease(&self) -> bool {
-        self.repr.release_flags(&self.inner).1
+        self.repr.release_flags(|| (self.view().is_prerelease, self.view().is_postrelease)).1
     }
 
     #[getter]
@@ -172,12 +186,12 @@ impl PyVersion {
 
     #[getter]
     fn count(&self) -> usize {
-        self.inner.segments.len()
+        self.view().segments.len()
     }
 
     /// The numeric segment at `index` as a Python `int`; missing or text → 0.
     fn number_at<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, PyAny>> {
-        match self.inner.segments.get(index) {
+        match self.view().segments.get(index) {
             Some(value @ (Seg::Num(_) | Seg::Wide(_))) => value.to_py(py),
             _ => 0u64.into_pyobject(py).map(Bound::into_any).map_err(Into::into),
         }
@@ -185,32 +199,32 @@ impl PyVersion {
 
     #[getter]
     fn major<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.number_at(py, 0)
+        self.release_number(py, 0)
     }
 
     #[getter]
     fn minor<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.number_at(py, 1)
+        self.release_number(py, 1)
     }
 
     #[getter]
     fn patch<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.number_at(py, 2)
+        self.release_number(py, 2)
     }
 
     fn segments<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let items: Vec<Bound<'py, PyAny>> =
-            self.inner.segments.iter().map(|s| s.to_py(py)).collect::<PyResult<Vec<_>>>()?;
+            self.view().segments.iter().map(|s| s.to_py(py)).collect::<PyResult<Vec<_>>>()?;
         PyTuple::new(py, items)
     }
 
     fn release<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let release_len = match &self.repr {
             ParsedRepr::Semver(_) => 3,
-            _ => self.inner.segments.len(),
+            _ => self.view().segments.len(),
         };
         let nums: Vec<Bound<'py, PyAny>> = self
-            .inner
+            .view()
             .segments
             .iter()
             .take(release_len)
@@ -227,12 +241,14 @@ impl PyVersion {
             Some(s) if s.eq_ignore_ascii_case("auto") => self.eco,
             Some(s) => eco_from_str(s)?,
         };
+        let reparsed;
         let left = if eco == self.eco {
-            self.repr.clone()
+            &self.repr
         } else {
-            parse_for_ecosystem(eco, &self.inner.raw).map_err(value_error)?
+            reparsed = parse_for_ecosystem(eco, &self.view().raw).map_err(value_error)?;
+            &reparsed
         };
-        let right = extract_parsed_for_ecosystem(other, eco)?;
+        let (_, right) = Input::extract(other)?.parse(Some(eco)).map_err(value_error)?;
         Ok(match left.compare(&right) {
             Ordering::Less => -1,
             Ordering::Equal => 0,
@@ -242,13 +258,13 @@ impl PyVersion {
 
     fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let dict = PyDict::new(py);
-        dict.set_item("raw", &self.inner.raw)?;
+        dict.set_item("raw", &self.view().raw)?;
         dict.set_item("ecosystem", self.eco.as_str())?;
-        dict.set_item("epoch", self.inner.epoch)?;
+        dict.set_item("epoch", self.view().epoch)?;
         dict.set_item("major", self.major(py)?)?;
         dict.set_item("minor", self.minor(py)?)?;
         dict.set_item("patch", self.patch(py)?)?;
-        dict.set_item("build", &self.inner.build)?;
+        dict.set_item("build", &self.view().build)?;
         dict.set_item("is_prerelease", self.is_prerelease())?;
         dict.set_item("is_postrelease", self.is_postrelease())?;
         Ok(dict)
@@ -289,7 +305,7 @@ impl PyVersion {
         let args = PyTuple::new(
             py,
             vec![
-                inner.inner.raw.clone().into_pyobject(py)?.into_any(),
+                inner.view().raw.clone().into_pyobject(py)?.into_any(),
                 inner.eco.as_str().into_pyobject(py)?.into_any(),
             ],
         )?;
