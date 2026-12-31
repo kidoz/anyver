@@ -200,6 +200,29 @@ def test_compiled_conjunction_keeps_native_comparisons(ecosystem, target, bounds
 
 
 @pytest.mark.parametrize(
+    "events,expected",
+    [
+        ([{"introduced": "1.0.0"}, {"last_affected": "1.0.0"}], [False, True, False, False]),
+        ([{"introduced": "1.0.0"}, {"fixed": "1.0.0+build"}], [False] * 4),
+        (
+            [{"introduced": "0"}, {"fixed": "1.0.0"}, {"introduced": "1.0.0"}, {"fixed": "2.0.0"}],
+            [True, True, True, False],
+        ),
+        (
+            [{"introduced": "1.0.0"}, {"introduced": "1.0.0"}, {"fixed": "2.0.0"}],
+            [False, True, True, False],
+        ),
+    ],
+)
+def test_osv_coincident_events_are_order_independent(events, expected):
+    for order in permutations(events):
+        record = {"ranges": [{"type": "SEMVER", "events": list(order)}]}
+        assert [
+            anyver.osv_affected(v, record) for v in ("0.9.0", "1.0.0", "1.5.0", "2.0.0")
+        ] == expected
+
+
+@pytest.mark.parametrize(
     "target,clauses",
     [
         ("1.0-2", [">=1.0", ">1.0-1"]),
