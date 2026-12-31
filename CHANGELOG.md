@@ -2,22 +2,57 @@
 
 ## [2.3.1] - 2026-12-31
 
+Patch release fixing range intersections, OSV events that share a version,
+`ecosystem="auto"` fallback, PEP 440 metadata and version bumping.
+
 ### Fixed
-- Group OSV events at equal precedence to make single-version windows and
-  adjacent windows independent of input order.
-- Preserve all native Arch, RubyGems and Maven range predicates. Check
-  intersections using ecosystem minimum versions, discrete successors and
-  native equality rules. Reject comparison operators inside interval bounds.
-- Apply the same automatic parsing fallback to strings and version objects.
-  Keep PEP 440 postrelease counters separate from release fields. Pad short
-  releases before bumping or removing a qualifier.
+- Group OSV events at equal precedence, including duplicate events and
+  aliases. Single-version and adjacent windows are independent of input
+  order: an existing window closes before a new one opens at a shared
+  boundary, an introduction with `last_affected` there covers just that
+  version, and one with `fixed` covers nothing.
+- Preserve every native Arch, RubyGems and Maven range predicate instead of
+  reducing a conjunction to its two strongest endpoints. Intersections search
+  for a common witness under each native order: an Arch version without a
+  package release matches every release of its upstream version (`1.0`
+  satisfies both `==1.0-1` and `==1.0-2`), RubyGems canonical equality can be
+  satisfied by an alias spelling such as `1.0.b`, and Maven compares item
+  prefixes. A witness can therefore differ from either bound.
+- Check range intersections against ecosystem minimum versions (NuGet, JDK,
+  PEP 440, CPAN, CRAN and Android) and discrete successors (NuGet, JDK,
+  Bitnami, Alpine and Homebrew). Reject comparison operators inside interval
+  bounds such as `[1.0,<<2.0)`.
+- Apply the same automatic parsing fallback to strings and `Version` objects:
+  when the detected ecosystem's parser rejects a value, `ecosystem="auto"`
+  uses the generic order. Comparison selects the ecosystem from the left
+  operand, batch comparison per pair, and collection helpers from the first
+  item; a `Version` supplies its stored ecosystem and later operands must
+  parse under that ecosystem.
+- Build PEP 440 metadata from the PEP 440 parser instead of the generic view.
+  Postrelease counters no longer appear in release fields, so `1.2-3` and
+  `1.2.post3` both report release `(1, 2)` and patch 0; `segments()` keeps
+  written qualifier names (`1.0.rev2.dev` → `(1, 0, "rev", 2, "dev")`) and
+  omits absent counters.
+- Ignore numbers that belong to a qualifier when reading release components
+  for bumping. Missing release components are padded with zeros:
+  `next_stable("1-rc.2")` returns `"1.0.0"`, `bump_patch("1-rc.2")` returns
+  `"1.0.1"`, and `bump_prerelease("1-rc.2", "rc")` returns `"1.0.0-rc.3"`.
 
 ### Performance and verification
-- Borrow parsed objects for comparisons, stream selection, and release the
-  GIL for large sorts and full comparison batches.
+- Borrow parsed objects and string views for comparisons, sorting, batch
+  comparison and selection. Stream `min_version`, `max_version`,
+  `latest_stable` and `stable_versions` over their iterables, and release the
+  GIL for sorts of 256 or more versions and full chunks of 256 comparison
+  pairs.
 - Require CI on the packaged commit and a matching release tag for publication.
-  Manual package builds no longer publish.
-- Refresh the Rust lockfile and align the build and lint tooling with CI.
+  Manual package builds no longer publish. CI also builds the docs with
+  warnings denied and upgrades pip before the advisory audit.
+
+### Packaging
+- Rust dependencies refreshed: `autocfg` 1.5.2, `cc` 1.16.0, `libc` 0.2.192,
+  `proc-macro2` 1.0.113, `serde_json` 1.0.158, and `syn` 3.0.14.
+- Python tooling floor raised to ruff 0.17.8 and maturin 1.17; maturin is
+  pinned to 1.17.3 in CI and release builds.
 
 ### Compatibility
 - The public Python signatures and supported interpreter versions are unchanged.
